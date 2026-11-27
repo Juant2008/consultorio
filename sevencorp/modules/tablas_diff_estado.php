@@ -64,6 +64,7 @@ $td_reglas = array(
         'comision_8'          => 'crear_factura_nuevo_validar.php + editar_factura.php + pagar_comision_8_validar.php',
         'comision_cliente_nuevo' => 'reportes de comisiones (ya replican al remoto; sincronizar filas previas)',
         'comision_por_despacho' => 'comisiones_por_despacho.php + reportes de visitas (ya replican al remoto)',
+        'comision_transporte_pagada' => 'pagar_comisiones_transporte_validar.php + pagar_comisiones_transporte_masivo.php (ahora replican al remoto)',
         'direcciongoogle'     => 'buscar_proveedores.php (copia el mapa del cliente)',
         'hora_reg'            => 'crear_factura_nuevo_validar.php (insert local y remoto en momentos distintos)',
     ),

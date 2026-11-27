@@ -14,7 +14,7 @@ function cs_es_recalculo_comisiones($sql) {
     if (stripos($sql, 'tab_facturas') === false) {
         return false;
     }
-    return (bool)preg_match('/\b(?:comision_cliente_nuevo|comision_por_despacho)\b/i', $sql);
+    return (bool)preg_match('/\b(?:comision_cliente_nuevo|comision_por_despacho|comision_transporte_pagada)\b/i', $sql);
 }
 
 // MySQL 5.7 del hosting rechaza "UPDATE tab_facturas ... WHERE fecha_reg =
