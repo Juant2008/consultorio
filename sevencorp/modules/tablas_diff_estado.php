@@ -59,19 +59,20 @@ $td_reglas = array(
         'hora_reg'     => 'clientes_crear_validar.php (alta de cliente)',
     ),
     'tab_facturas' => array(
-        'whatsapp_notificado' => 'notificador-facturas/notificador_local.js (aviso WhatsApp)',
-        'comision_2'          => 'crear_factura_nuevo_validar.php + pagar_comision_2_validar.php (ya replican; sincronizar filas previas)',
-        'comision_8'          => 'crear_factura_nuevo_validar.php + pagar_comision_8_validar.php (ya replican; sincronizar filas previas)',
+        'whatsapp_notificado' => 'notificador-facturas/notificador_local.js + notificador del hosting (SI gana sobre NO)',
+        'comision_2'          => 'pedido_factura_rapido_guardar.php + crear_factura_nuevo_validar.php + pagar_comision_2_validar.php (ya alinean; sincronizar filas previas)',
+        'comision_8'          => 'pedido_factura_rapido_guardar.php + crear_factura_nuevo_validar.php + pagar_comision_8_validar.php (ya alinean; sincronizar filas previas)',
         'comision_cliente_nuevo' => 'reportes de comisiones (ya replican al remoto; sincronizar filas previas)',
         'comision_por_despacho' => 'comisiones_por_despacho.php + reportes de visitas (ya replican al remoto)',
         'comision_transporte_pagada' => 'pagar_comisiones_transporte_validar.php + pagar_comisiones_transporte_masivo.php (ahora replican al remoto)',
-        'direcciongoogle'     => 'buscar_proveedores.php + reportes (ya replican; sincronizar filas previas)',
-        'hora_reg'            => 'notificador del hosting (ya se alinea al crear la factura)',
+        'direcciongoogle'     => 'pedido_factura_rapido_guardar.php + buscar_proveedores.php + reportes (ya alinean; sincronizar filas previas)',
+        'hora_reg'            => 'pedido_factura_rapido_guardar.php + notificador del hosting (ya se alinea al crear la factura)',
     ),
     'tab_facturas_reng' => array(
-        'volumen'       => 'crear_factura_nuevo_validar.php (lee el volumen del producto en cada BD)',
-        'volumen_total' => 'reportes de facturas (ya replican; sincronizar filas previas)',
-        'peso_total'    => 'reportes de facturas (ya replican; sincronizar filas previas)',
+        'volumen'       => 'pedido_factura_rapido_guardar.php + crear_factura_nuevo_validar.php (ya alinean)',
+        'volumen_total' => 'pedido_factura_rapido_guardar.php + factura_full_reporte.php + reportes (ya replican; sincronizar filas previas)',
+        'peso'          => 'pedido_factura_rapido_guardar.php + crear_factura_nuevo_validar.php (ya alinean)',
+        'peso_total'    => 'pedido_factura_rapido_guardar.php + factura_full_reporte.php + reportes (ya replican; sincronizar filas previas)',
     ),
 );
 $causas = array();
