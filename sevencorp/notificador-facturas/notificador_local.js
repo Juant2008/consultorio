@@ -1,0 +1,331 @@
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const mysql = require('mysql2/promise');
+const pino = require('pino');
+const qrcode = require('qrcode-terminal');
+const fs = require('fs');
+const path = require('path');
+
+const IMAGEN_PRODUCTOS = path.join(__dirname, '..', 'imagen', 'productos_one4cars.jpg');
+const LEYENDA_IMAGEN = '🌟 *SevenCorp* 🌟\nTenemos los mejores productos para ti. ¡Pregunta por nuestras ofertas!';
+
+// ==========================================
+// CONFIGURACIÓN
+// ==========================================
+const dbConfig = {
+    host: 'localhost',
+    user: 'root',
+    password: '',
+    database: 'venezon'
+};
+
+const INTERVALO_REVISION = 60000; // Revisar la DB cada 60 segundos
+const DELAY_ENTRE_MENSAJES = 8000; // 8 segundos entre mensajes (Súper Seguro Anti-Ban)
+const LIMITE_POR_CICLO = 10;       // Máximo 10 mensajes por ciclo para no saturar el socket
+const sleep = (ms) => new Promise(res => setTimeout(res, ms));
+
+// ==========================================
+// BD REMOTA + COLA DE REINTENTOS
+// El notificador del hosting/Render se desactiva: este es el único que escribe
+// whatsapp_notificado / whatsapp_mora, y lo hace en LOCAL y REMOTO.
+// ==========================================
+const ARCHIVO_CONEXION_REMOTA = path.join(__dirname, '..', 'coneccion', 'conexion2.php');
+const ARCHIVO_COLA_REMOTA = path.join(__dirname, 'sync_remote_queue.json');
+const CAMPOS_PERMITIDOS = new Set(['whatsapp_notificado', 'whatsapp_mora']);
+
+function configRemota() {
+    const txt = fs.readFileSync(ARCHIVO_CONEXION_REMOTA, 'utf8');
+    const usuario = (txt.match(/\$usuario_db\s*=\s*'([^']+)'/) || [])[1];
+    const password = (txt.match(/\$contrasena_db\s*=\s*'([^']+)'/) || [])[1];
+    const host = (txt.match(/host=([^;]+)/) || [])[1];
+    const database = (txt.match(/dbname=([^']+)/) || [])[1];
+    if (!usuario || !password || !host || !database) {
+        throw new Error('No se pudo leer la conexión remota desde conexion2.php');
+    }
+    return { host, user: usuario, password, database, waitForConnections: true, connectionLimit: 2 };
+}
+
+function leerCola() {
+    if (!fs.existsSync(ARCHIVO_COLA_REMOTA)) return [];
+    try {
+        const datos = JSON.parse(fs.readFileSync(ARCHIVO_COLA_REMOTA, 'utf8'));
+        return Array.isArray(datos) ? datos : [];
+    } catch (e) {
+        console.error('⚠️ No se pudo leer la cola remota:', e.message);
+        return [];
+    }
+}
+
+function guardarCola(items) {
+    const tmp = ARCHIVO_COLA_REMOTA + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(items, null, 2), 'utf8');
+    fs.renameSync(tmp, ARCHIVO_COLA_REMOTA);
+}
+
+function encolarRemote(campo, id, nroFactura) {
+    if (!CAMPOS_PERMITIDOS.has(campo)) throw new Error('Campo no permitido en la cola: ' + campo);
+    const items = leerCola();
+    if (items.some(x => x.campo === campo && Number(x.id) === Number(id))) return;
+    items.push({
+        campo: campo,
+        id: Number(id),
+        nro_factura: nroFactura || null,
+        fecha: new Date().toISOString(),
+        intentos: 0
+    });
+    guardarCola(items);
+}
+
+async function procesarColaRemota(poolRemoto) {
+    if (!poolRemoto) return;
+    const items = leerCola();
+    if (!items.length) return;
+
+    const pendientes = [];
+    for (const item of items) {
+        try {
+            await poolRemoto.execute(
+                `UPDATE tab_facturas SET ${item.campo} = 'SI' WHERE id_factura = ?`,
+                [item.id]
+            );
+        } catch (e) {
+            item.intentos = Number(item.intentos || 0) + 1;
+            item.error = String(e.message || e).slice(0, 200);
+            pendientes.push(item);
+        }
+    }
+    guardarCola(pendientes);
+    const ok = items.length - pendientes.length;
+    if (ok > 0) console.log(`✅ Cola remota: ${ok} marca(s) aplicada(s).`);
+}
+
+async function marcarEnAmbas(poolLocal, poolRemoto, campo, id, nroFactura) {
+    if (!CAMPOS_PERMITIDOS.has(campo)) throw new Error('Campo no permitido: ' + campo);
+    const sql = `UPDATE tab_facturas SET ${campo} = 'SI' WHERE id_factura = ?`;
+
+    try {
+        await poolLocal.execute(sql, [id]);
+    } catch (e) {
+        console.error(`❌ No se pudo marcar ${campo} en LOCAL, factura #${nroFactura}: ${e.message}`);
+        return false;
+    }
+
+    try {
+        if (!poolRemoto) throw new Error('BD remota no disponible');
+        await poolRemoto.execute(sql, [id]);
+        return true;
+    } catch (e) {
+        encolarRemote(campo, id, nroFactura);
+        console.warn(`⚠️ ${campo} remoto pendiente, factura #${nroFactura}: ${e.message}`);
+        return false;
+    }
+}
+
+/**
+ * FUNCIÓN DE NORMALIZACIÓN DE TELÉFONOS
+ */
+function formatPhone(phone) {
+    if (!phone) return null;
+    let clean = phone.replace(/\D/g, '');
+    if (clean.length === 0) return null;
+
+    if (clean.startsWith('580')) {
+        clean = '58' + clean.substring(3);
+    } else if (clean.startsWith('0')) {
+        clean = '58' + clean.substring(1);
+    } else if (!clean.startsWith('58')) {
+        clean = '58' + clean;
+    }
+    return `${clean}@s.whatsapp.net`;
+}
+
+async function startNotificador() {
+    console.log("\n⏳ [1/3] Iniciando sistema de notificaciones...");
+    
+    try {
+        const { state, saveCreds } = await useMultiFileAuthState('auth_info_local');
+        
+        const sock = makeWASocket({
+            auth: state,
+            logger: pino({ level: 'silent' }),
+            printQRInTerminal: false, 
+            browser: ["Notificador Local", "Chrome", "1.0.0"],
+            connectTimeoutMs: 60000, 
+            defaultQueryTimeoutMs: 0,
+            keepAliveIntervalMs: 10000,
+        });
+
+        sock.ev.on('creds.update', saveCreds);
+
+        sock.ev.on('connection.update', async (update) => {
+            const { connection, lastDisconnect, qr } = update;
+            
+            if (qr) {
+                console.log('\n--------------------------------------------------');
+                console.log('👉 ESCANEA EL SIGUIENTE CÓDIGO QR CON EL CELULAR DE LA EMPRESA:');
+                qrcode.generate(qr, { small: true });
+                console.log('--------------------------------------------------\n');
+            }
+
+            if (connection === 'close') {
+                const shouldReconnect = (lastDisconnect.error instanceof Error && lastDisconnect.error.message !== 'Logged Out');
+                console.log(`⚠️ Conexión cerrada. Motivo: ${lastDisconnect?.error?.message || 'Desconocido'}`);
+                
+                if (shouldReconnect) {
+                    console.log("🔄 Reiniciando conexión en 10 segundos...");
+                    setTimeout(() => startNotificador(), 10000);
+                } else {
+                    console.log("❌ Sesión cerrada permanentemente. Borra la carpeta 'auth_info_local' y escanea el QR de nuevo.");
+                }
+            } 
+            else if (connection === 'open') {
+                console.log('\n***************************************************');
+                console.log('🚀 ¡CONECTADO EXITOSAMENTE!');
+                console.log('Sincronizando sesión... Espere 15 segundos.');
+                console.log('***************************************************\n');
+                
+                await sleep(15000);
+                
+                console.log("✅ Sesión estable. Iniciando monitoreo de facturas...");
+                // Ejecutar inmediatamente la primera vez
+                procesarFacturas(sock);
+                // Configurar el intervalo para las siguientes veces
+                setInterval(() => procesarFacturas(sock), INTERVALO_REVISION);
+            }
+        });
+
+        const survivalLog = setInterval(() => {
+            if (!sock.user) {
+                console.log("🕒 Sincronizando con WhatsApp... (Sigo vivo, no cierres la consola)");
+            } else {
+                clearInterval(survivalLog);
+                console.log("✅ Socket listo y sincronizado.");
+            }
+        }, 15000);
+
+    } catch (error) {
+        console.error("❌ Error crítico en el arranque:", error);
+    }
+}
+
+async function procesarFacturas(sock) {
+    // MODIFICACIÓN AQUÍ: Eliminamos la validación estricta de sock.ws.readyState
+    // Solo verificamos que el objeto sock y el usuario existan.
+    if (!sock || !sock.user) {
+        console.log("⏳ Esperando a que el usuario de WhatsApp esté disponible...");
+        return;
+    }
+
+    let pool;
+    let poolRemoto = null;
+    try {
+        pool = await mysql.createPool(dbConfig);
+
+        try {
+            poolRemoto = await mysql.createPool(configRemota());
+            await poolRemoto.query('SELECT 1');
+        } catch (e) {
+            console.warn(`⚠️ BD remota no disponible: ${e.message}. Las marcas quedarán en cola para reintentar.`);
+            poolRemoto = null;
+        }
+
+        await procesarColaRemota(poolRemoto);
+
+        console.log(`🔍 ${new Date().toLocaleTimeString()} - Revisando base de datos...`);
+
+        // --- 1. NOTIFICACIONES INMEDIATAS ---
+        const [nuevas] = await pool.execute(
+            `SELECT f.id_factura, f.nro_factura, f.total, f.id_cliente, f.id_vendedor 
+             FROM tab_facturas f 
+             WHERE f.pagada = 'NO' AND f.whatsapp_notificado = 'NO' LIMIT ?`, 
+            [LIMITE_POR_CICLO]
+        );
+
+        if (nuevas.length > 0) {
+            console.log(`📩 Se encontraron ${nuevas.length} facturas nuevas para notificar.`);
+            for (const f of nuevas) {
+                await enviarNotificacionInmediata(sock, pool, poolRemoto, f);
+                await sleep(DELAY_ENTRE_MENSAJES); 
+            }
+        }
+
+        // --- 2. NOTIFICACIONES DE MORA (30 DÍAS) ---
+        const [morosas] = await pool.execute(
+            `SELECT f.id_factura, f.nro_factura, f.total, f.id_cliente, f.id_vendedor 
+             FROM tab_facturas f 
+             WHERE f.pagada = 'NO' 
+             AND f.whatsapp_mora = 'NO' 
+             AND DATEDIFF(CURDATE(), f.fecha_reg) >= 30 LIMIT ?`, 
+            [LIMITE_POR_CICLO]
+        );
+
+        if (morosas.length > 0) {
+            console.log(`🚩 Se encontraron ${morosas.length} facturas en mora.`);
+            for (const f of morosas) {
+                await enviarNotificacionMora(sock, pool, poolRemoto, f);
+                await sleep(DELAY_ENTRE_MENSAJES);
+            }
+        }
+
+    } catch (error) {
+        console.error("❌ Error procesando facturas:", error.message);
+    } finally {
+        if (pool) await pool.end();
+        if (poolRemoto) await poolRemoto.end();
+    }
+}
+
+async function enviarNotificacionInmediata(sock, pool, poolRemoto, factura) {
+    try {
+        const [[cliente]] = await pool.execute("SELECT nombres, celular FROM tab_clientes WHERE id_cliente = ?", [factura.id_cliente]);
+        const [[vendedor]] = await pool.execute("SELECT nombre, celular_vendedor FROM tab_vendedores WHERE id_vendedor = ?", [factura.id_vendedor]);
+
+        if (cliente && vendedor) {
+            const msgCliente = `📄 *Aviso de Facturación*\n\nHola *${cliente.nombres}*, se ha generado la factura *#${factura.nro_factura}* por un monto de *$${factura.total}*.`;
+            const msgVendedor = `✅ *Nueva Venta*\n\nHola *${vendedor.nombre}*, se ha emitido la factura *#${factura.nro_factura}* al cliente *${cliente.nombres}*.`;
+
+            const jidCliente = formatPhone(cliente.celular);
+            const jidVendedor = formatPhone(vendedor.celular_vendedor);
+
+            if (jidCliente) {
+                if (fs.existsSync(IMAGEN_PRODUCTOS)) {
+                    await sock.sendMessage(jidCliente, { image: fs.readFileSync(IMAGEN_PRODUCTOS), caption: msgCliente + '\n\n' + LEYENDA_IMAGEN });
+                } else {
+                    await sock.sendMessage(jidCliente, { text: msgCliente });
+                }
+            }
+            if (jidVendedor) await sock.sendMessage(jidVendedor, { text: msgVendedor });
+
+            await marcarEnAmbas(pool, poolRemoto, 'whatsapp_notificado', factura.id_factura, factura.nro_factura);
+            console.log(`[Inmediata] ✅ Enviada factura #${factura.nro_factura}`);
+        }
+    } catch (e) { console.error(`❌ Error enviando factura ${factura.id_factura}:`, e.message); }
+}
+
+async function enviarNotificacionMora(sock, pool, poolRemoto, factura) {
+    try {
+        const [[cliente]] = await pool.execute("SELECT nombres, celular FROM tab_clientes WHERE id_cliente = ?", [factura.id_cliente]);
+        const [[vendedor]] = await pool.execute("SELECT nombre, celular_vendedor FROM tab_vendedores WHERE id_vendedor = ?", [factura.id_vendedor]);
+
+        if (cliente && vendedor) {
+            const msgCliente = `⚠️ *RECORDATORIO DE PAGO*\n\nEstimado *${cliente.nombres}*, le informamos que su factura *#${factura.nro_factura}* presenta un retraso de más de 30 días. Monto: *$${factura.total}*.`;
+            const msgVendedor = `🚩 *ALERTA DE MORA*\n\nHola *${vendedor.nombre}*, el cliente *${cliente.nombres}* tiene la factura *#${factura.nro_factura}* vencida.`;
+
+            const jidCliente = formatPhone(cliente.celular);
+            const jidVendedor = formatPhone(vendedor.celular_vendedor);
+
+            if (jidCliente) {
+                if (fs.existsSync(IMAGEN_PRODUCTOS)) {
+                    await sock.sendMessage(jidCliente, { image: fs.readFileSync(IMAGEN_PRODUCTOS), caption: msgCliente + '\n\n' + LEYENDA_IMAGEN });
+                } else {
+                    await sock.sendMessage(jidCliente, { text: msgCliente });
+                }
+            }
+            if (jidVendedor) await sock.sendMessage(jidVendedor, { text: msgVendedor });
+
+            await marcarEnAmbas(pool, poolRemoto, 'whatsapp_mora', factura.id_factura, factura.nro_factura);
+            console.log(`[Mora] ✅ Enviada factura #${factura.nro_factura}`);
+        }
+    } catch (e) { console.error(`❌ Error mora factura ${factura.id_factura}:`, e.message); }
+}
+
+startNotificador();
