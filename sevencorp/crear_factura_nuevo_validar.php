@@ -683,6 +683,12 @@ if (isset($mysqli_web) && $mysqli_web) {
     rr_encolar($sql3, array(), 'factura vendedor ' . $nro_factura_nuevo . ' (sin remoto)');
 }
 
+// Alineación final: la fila recién creada queda idéntica en LOCAL y REMOTO
+// (cabecera + renglones). Si el notificador remoto ya marcó WhatsApp, se
+// propaga el SI a la local; nunca se baja un SI a NO.
+require_once(__DIR__ . '/includes/comisiones_sync.php');
+cs_alinear_factura_remoto($nro_factura_nuevo, $mysqli);
+
 $_SESSION['factura_sync_remoto'] = $errores_remoto ? 'pendiente' : 'ok';
 
 unset($_SESSION['carrito']);

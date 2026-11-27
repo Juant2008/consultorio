@@ -60,18 +60,18 @@ $td_reglas = array(
     ),
     'tab_facturas' => array(
         'whatsapp_notificado' => 'notificador-facturas/notificador_local.js (aviso WhatsApp)',
-        'comision_2'          => 'crear_factura_nuevo_validar.php + editar_factura.php + pagar_comision_2_validar.php',
-        'comision_8'          => 'crear_factura_nuevo_validar.php + editar_factura.php + pagar_comision_8_validar.php',
+        'comision_2'          => 'crear_factura_nuevo_validar.php + pagar_comision_2_validar.php (ya replican; sincronizar filas previas)',
+        'comision_8'          => 'crear_factura_nuevo_validar.php + pagar_comision_8_validar.php (ya replican; sincronizar filas previas)',
         'comision_cliente_nuevo' => 'reportes de comisiones (ya replican al remoto; sincronizar filas previas)',
         'comision_por_despacho' => 'comisiones_por_despacho.php + reportes de visitas (ya replican al remoto)',
         'comision_transporte_pagada' => 'pagar_comisiones_transporte_validar.php + pagar_comisiones_transporte_masivo.php (ahora replican al remoto)',
-        'direcciongoogle'     => 'buscar_proveedores.php (copia el mapa del cliente)',
-        'hora_reg'            => 'crear_factura_nuevo_validar.php (insert local y remoto en momentos distintos)',
+        'direcciongoogle'     => 'buscar_proveedores.php + reportes (ya replican; sincronizar filas previas)',
+        'hora_reg'            => 'notificador del hosting (ya se alinea al crear la factura)',
     ),
     'tab_facturas_reng' => array(
         'volumen'       => 'crear_factura_nuevo_validar.php (lee el volumen del producto en cada BD)',
-        'volumen_total' => 'crear_factura_nuevo_validar.php (volumen × cantidad)',
-        'peso_total'    => 'crear_factura_nuevo_validar.php (peso × cantidad)',
+        'volumen_total' => 'reportes de facturas (ya replican; sincronizar filas previas)',
+        'peso_total'    => 'reportes de facturas (ya replican; sincronizar filas previas)',
     ),
 );
 $causas = array();
