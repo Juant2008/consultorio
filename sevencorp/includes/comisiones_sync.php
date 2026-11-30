@@ -17,6 +17,10 @@ function cs_columnas_sincronizadas() {
             'comision_por_despacho',
             'comision_transporte', 'comision_transporte_pagada',
             'direcciongoogle', 'zona', 'apellidos', 'id_vendedor', 'nombre', 'vendedor',
+            // Los reportes refrescan estos datos del cliente en la factura.
+            // Sin ellos en la lista, local y remoto se quedan con teléfonos
+            // distintos cuando se edita un cliente (caso facturas 1764 y 5862).
+            'nombres', 'direccion', 'telefono', 'celular',
         ),
         'tab_facturas_reng' => array(
             'volumen', 'volumen_total', 'peso', 'peso_total',
@@ -174,9 +178,12 @@ function cs_alinear_factura_remoto_interno($nro_factura, $mysqli_local) {
         }
     }
 
-    // Renglines: se comparan por nro_reglon y se corrige el remoto por su PK.
-    $qlr = $mysqli_local->query("SELECT * FROM tab_facturas_reng WHERE id_factura = $nro_factura ORDER BY nro_reglon, id_fact_reng");
-    $rr_ = $remoto->query("SELECT * FROM tab_facturas_reng WHERE id_factura = $nro_factura ORDER BY nro_reglon, id_fact_reng");
+    // Renglones: se comparan por el id_factura real de la fila local (la
+    // numeración de factura y la llave interna no siempre coinciden) y se
+    // corrige el remoto por su PK.
+    $id_factura_local = isset($local['id_factura']) ? (int)$local['id_factura'] : $nro_factura;
+    $qlr = $mysqli_local->query("SELECT * FROM tab_facturas_reng WHERE id_factura = $id_factura_local ORDER BY nro_reglon, id_fact_reng");
+    $rr_ = $remoto->query("SELECT * FROM tab_facturas_reng WHERE id_factura = $id_factura_local ORDER BY nro_reglon, id_fact_reng");
     $filas_local = ($qlr instanceof mysqli_result) ? $qlr->fetch_all(MYSQLI_ASSOC) : array();
     $filas_remoto = $rr_ ? $rr_->fetchAll(PDO::FETCH_ASSOC) : array();
     foreach ($filas_local as $i => $fila) {
@@ -233,6 +240,24 @@ if (!class_exists('ComisionesSyncPDO', false)) {
             }
             if ($resultado !== false) {
                 cs_replicar_recalculo_comisiones($statement);
+            }
+            return $resultado;
+        }
+    }
+}
+
+// Las páginas del panel (facturas.php, panel.php) crean la conexión mysqli
+// directamente en conexion_master.php y no pasan por ComisionesSyncPDO. Esta
+// subclase hace que TODOS sus UPDATE replicate automáticamente, sin depender
+// de que cada página recuerde llamar a cs_replicar_recalculo_comisiones().
+if (!class_exists('ComisionesSyncMySQLi', false)) {
+    class ComisionesSyncMySQLi extends mysqli
+    {
+        public function query(string $query, int $result_mode = MYSQLI_STORE_RESULT): mysqli_result|bool
+        {
+            $resultado = parent::query($query, $result_mode);
+            if ($resultado !== false) {
+                cs_replicar_recalculo_comisiones($query, array(), 'mysqli');
             }
             return $resultado;
         }
