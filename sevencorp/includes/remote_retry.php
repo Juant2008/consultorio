@@ -58,7 +58,8 @@ function rr_remoto() {
 
 function rr_encolar($sql, $params, $descripcion) {
     $items = rr_leer_cola();
-    $params = array_values((array)$params);
+    // Conservar las claves de los parámetros con nombre (:producto, ...).
+    $params = is_array($params) ? $params : array();
     $clave = md5($descripcion . '|' . $sql . '|' . json_encode($params));
     foreach ($items as $item) {
         if (isset($item['clave']) && $item['clave'] === $clave) return false;
@@ -79,7 +80,8 @@ function rr_encolar($sql, $params, $descripcion) {
 function rr_ejecutar_remoto($sql, $params, $descripcion) {
     try {
         $st = rr_remoto()->prepare($sql);
-        $st->execute(array_values((array)$params));
+        // No usar array_values(): rompe los marcadores con nombre.
+        $st->execute(is_array($params) ? $params : array());
         return true;
     } catch (Exception $e) {
         rr_encolar($sql, $params, $descripcion);
@@ -109,7 +111,7 @@ function rr_procesar_cola($max = 10) {
         $intentados++;
         try {
             $st = rr_remoto()->prepare($item['sql']);
-            $st->execute(isset($item['params']) ? array_values((array)$item['params']) : array());
+            $st->execute(isset($item['params']) ? (array)$item['params'] : array());
             $procesados++;
         } catch (Exception $e) {
             $item['intentos'] = (int)($item['intentos'] ?? 0) + 1;

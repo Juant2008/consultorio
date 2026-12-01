@@ -1,6 +1,8 @@
 <?php
 
 
+require_once __DIR__ . '/includes/comisiones_sync.php';
+cs_silenciar_replicacion();
 require("coneccion/connection.php");
 session_start();
 

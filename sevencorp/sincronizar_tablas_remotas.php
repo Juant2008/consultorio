@@ -430,6 +430,9 @@ $errores = array();
 $resultados = array();
 $sufijo = date('Ymd_His');
 $columnasRemoto = columnasRemotoALocal($local, $remote, 'tab_facturas', $columnasRemotoALocal);
+// descuento del cliente también se edita en la web (solo remoto). Si el
+// remoto dice SI, se baja a local antes de sincronizar para no borrarlo.
+$columnasClientes = columnasRemotoALocal($local, $remote, 'tab_clientes', array('descuento'));
 
 if ($accion === 'marcar_notificadas') {
     salida('=== MARCAR NOTIFICADAS EN REMOTO (pagadas, no anuladas) ===', $esCli);
@@ -469,6 +472,14 @@ if ($accion === 'marcar_notificadas') {
         traerNotificacionesRemotoALocal($local, $remote, 'tab_facturas', 'id_factura', $columnasRemoto, $esCli);
     } catch (Exception $e) {
         $errores[] = 'Error al bajar notificaciones: ' . $e->getMessage();
+    }
+    if ($columnasClientes) {
+        salida('=== BAJANDO descuento de clientes (remoto -> local, SOLO SI) ===', $esCli);
+        try {
+            traerNotificacionesRemotoALocal($local, $remote, 'tab_clientes', 'id_cliente', $columnasClientes, $esCli);
+        } catch (Exception $e) {
+            $errores[] = 'Error al bajar descuentos de clientes: ' . $e->getMessage();
+        }
     }
 } elseif ($accion === 'sincronizar') {
     salida('AVISO: NO se bajó whatsapp_notificado desde el remoto (--no-pull-notif).', $esCli);

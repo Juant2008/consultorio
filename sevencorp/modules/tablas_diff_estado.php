@@ -57,6 +57,7 @@ $td_reglas = array(
         'activo'       => 'actualizar_estado_cliente.php (botón ACTIVO en buscar_clientes*.php)',
         'especialidad' => 'clientes_crear_validar.php (alta de cliente / texto con emoji)',
         'hora_reg'     => 'clientes_crear_validar.php (alta de cliente)',
+        'descuento'    => 'edición del cliente en la web (solo remoto; sincronizar baja el SI a local)',
     ),
     'tab_facturas' => array(
         'whatsapp_notificado' => 'notificador-facturas/notificador_local.js + notificador del hosting (SI gana sobre NO)',

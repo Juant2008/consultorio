@@ -8,62 +8,100 @@
 // NO se replican aquí whatsapp_notificado / whatsapp_mora: son del notificador
 // y una replicación local->remoto podría bajar un SI a NO (está prohibido).
 
-function cs_columnas_sincronizadas() {
+// Tablas espejo y su llave primaria. Toda escritura local sobre estas tablas
+// se replica al remoto.
+function cs_tablas_espejo() {
     return array(
-        'tab_facturas' => array(
-            'comision', 'comision_2', 'comision_8',
-            'comision_pagada', 'comision_2_pagada', 'comision_8_pagada',
-            'comision_cliente_nuevo', 'comision_cliente_nuevo_pagada',
-            'comision_por_despacho',
-            'comision_transporte', 'comision_transporte_pagada',
-            'direcciongoogle', 'zona', 'apellidos', 'id_vendedor', 'nombre', 'vendedor',
-            // Los reportes refrescan estos datos del cliente en la factura.
-            // Sin ellos en la lista, local y remoto se quedan con teléfonos
-            // distintos cuando se edita un cliente (caso facturas 1764 y 5862).
-            'nombres', 'direccion', 'telefono', 'celular',
-        ),
-        'tab_facturas_reng' => array(
-            'volumen', 'volumen_total', 'peso', 'peso_total',
-            'tipo', 'ubicacion', 'id_cliente', 'fecha_reg',
-        ),
-        // Stock de productos: actualizaciones locales (órdenes de compra,
-        // fabricación, tránsito, ajustes) deben reflejarse en remoto.
-        'tab_productos' => array(
-            'cantidad_fabricando', 'cantidad_transito',
-            'cantidad_existencia', 'cantidad_existencia_almacen',
-        ),
+        'tab_clientes'      => 'id_cliente',
+        'tab_productos'     => 'id_producto',
+        'tab_correlativos'  => 'id_correlativo',
+        'tab_facturas'      => 'id_factura',
+        'tab_facturas_reng' => 'id_fact_reng',
     );
 }
 
-// Detecta UPDATE sobre alguna de las tablas espejo que modifique columnas
-// desnormalizadas (comisiones, mapa del cliente, volumen/peso de renglones).
+// Se conserva por compatibilidad con llamadas antiguas. '*' = todas las
+// columnas de la tabla.
+function cs_columnas_sincronizadas() {
+    $tablas = array();
+    foreach (cs_tablas_espejo() as $tabla => $pk) {
+        $tablas[$tabla] = '*';
+    }
+    return $tablas;
+}
+
+// Detecta un UPDATE sobre una tabla espejo. Antes solo se replicaban unas
+// columnas; eso dejaba fuera total, anulado, cantidades despachadas, etc.
+// Ahora se replica cualquier UPDATE de las 5 tablas.
 function cs_update_que_replicar($sql) {
     $sql = (string)$sql;
     if (!preg_match('/^\s*(?:(?:--[^\r\n]*|#[^\r\n]*|\/\*.*?\*\/)\s*)*UPDATE\b/is', $sql)) {
         return null;
     }
-    // Solo la cláusula SET, para no confundir columnas del WHERE.
-    if (!preg_match('/\bSET\b(.*?)(?:\bWHERE\b|\bORDER\s+BY\b|\bLIMIT\b|$)/is', $sql, $m)) {
+    if (!preg_match('/^\s*UPDATE\s+`?([A-Za-z0-9_]+)`?/i', $sql, $m)) {
         return null;
     }
-    $set = $m[1];
-    foreach (cs_columnas_sincronizadas() as $tabla => $columnas) {
-        if (!preg_match('/\b' . preg_quote($tabla, '/') . '\b/i', $sql)) continue;
-        $encontradas = array();
-        foreach ($columnas as $col) {
-            if (preg_match('/(?:\.|^|[\s,])`?' . preg_quote($col, '/') . '`?\s*=/i', $set)) {
-                $encontradas[] = $col;
-            }
-        }
-        if ($encontradas) {
-            return array('tabla' => $tabla, 'columnas' => $encontradas);
-        }
+    $tabla = $m[1];
+    $tablas = cs_tablas_espejo();
+    if (!isset($tablas[$tabla])) {
+        return null;
     }
-    return null;
+    // WhatsApp lo maneja el notificador con regla SI-gana. Una replicación
+    // local->remoto podría bajar un SI a NO, así que se deja fuera.
+    if (preg_match('/\b(whatsapp_notificado|whatsapp_mora)\b/i', $sql)) {
+        return null;
+    }
+    return array('tabla' => $tabla, 'columnas' => array('*'));
 }
 
 function cs_es_recalculo_comisiones($sql) {
     return cs_update_que_replicar($sql) !== null;
+}
+
+// Detecta un DELETE sobre una tabla espejo. Se replica tal cual: borrar dos
+// veces la misma fila es inofensivo.
+function cs_delete_que_replicar($sql) {
+    $sql = (string)$sql;
+    if (!preg_match('/^\s*DELETE\s+FROM\s+`?([A-Za-z0-9_]+)`?/i', $sql, $m)) {
+        return null;
+    }
+    $tabla = $m[1];
+    $tablas = cs_tablas_espejo();
+    if (!isset($tablas[$tabla])) {
+        return null;
+    }
+    return array('tabla' => $tabla);
+}
+
+function cs_replicar_borrado($sql, $params = array(), $origen = '') {
+    if (!empty($GLOBALS['cs_replicacion_silenciada'])) {
+        return false;
+    }
+    if (!cs_delete_que_replicar($sql)) {
+        return false;
+    }
+    if (!function_exists('rr_ejecutar_remoto')) {
+        require_once __DIR__ . '/remote_retry.php';
+    }
+    if ($origen === '') {
+        $origen = basename((string)($_SERVER['SCRIPT_NAME'] ?? 'cli'));
+    }
+    return rr_ejecutar_remoto(cs_sql_para_remoto($sql), $params, 'sync DELETE (' . $origen . ')');
+}
+
+// Ejecuta una sentencia directamente en la BD local (para programas que
+// escriben solo en el remoto, como los reportes de visitas). No replica:
+// el remoto ya recibió su propia sentencia.
+function cs_ejecutar_local($sql, $params = array()) {
+    static $db = null;
+    if (!$db instanceof PDO) {
+        $db = new PDO('mysql:host=localhost;dbname=venezon;charset=utf8mb4', 'root', '');
+        $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $db->exec('SET NAMES utf8mb4');
+    }
+    $st = $db->prepare($sql);
+    $st->execute(array_values((array)$params));
+    return $st;
 }
 
 // El hosting corre MySQL en Linux: los alias son sensibles a mayúsculas.
@@ -100,7 +138,17 @@ function cs_sql_para_remoto($sql) {
         . 'SET a.' . $m[1] . ' = ' . trim($m[2]);
 }
 
+// Algunos programas antiguos sincronizan el remoto ellos mismos dentro del
+// mismo request. En esos casos se silencia el hook para no aplicar dos veces
+// los incrementos de stock/comisiones.
+function cs_silenciar_replicacion($silenciar = true) {
+    $GLOBALS['cs_replicacion_silenciada'] = (bool)$silenciar;
+}
+
 function cs_replicar_recalculo_comisiones($sql, $params = array(), $origen = '') {
+    if (!empty($GLOBALS['cs_replicacion_silenciada'])) {
+        return false;
+    }
     if (!cs_es_recalculo_comisiones($sql)) {
         return false;
     }
@@ -221,7 +269,11 @@ if (!class_exists('ComisionesSyncStatement', false)) {
         {
             $ok = parent::execute($params);
             if ($ok) {
-                cs_replicar_recalculo_comisiones($this->queryString, (array)$params);
+                if (preg_match('/^\s*DELETE\b/i', $this->queryString)) {
+                    cs_replicar_borrado($this->queryString, (array)$params);
+                } else {
+                    cs_replicar_recalculo_comisiones($this->queryString, (array)$params);
+                }
             }
             return $ok;
         }
@@ -245,9 +297,54 @@ if (!class_exists('ComisionesSyncPDO', false)) {
                 $resultado = parent::query($statement, $fetchMode, ...$fetchModeArgs);
             }
             if ($resultado !== false) {
-                cs_replicar_recalculo_comisiones($statement);
+                if (preg_match('/^\s*DELETE\b/i', $statement)) {
+                    cs_replicar_borrado($statement);
+                } else {
+                    cs_replicar_recalculo_comisiones($statement);
+                }
             }
             return $resultado;
+        }
+
+        public function exec(string $statement): int|false
+        {
+            $resultado = parent::exec($statement);
+            if ($resultado !== false) {
+                if (preg_match('/^\s*DELETE\b/i', $statement)) {
+                    cs_replicar_borrado($statement);
+                } else {
+                    cs_replicar_recalculo_comisiones($statement);
+                }
+            }
+            return $resultado;
+        }
+    }
+}
+
+// mysqli::prepare() devuelve mysqli_stmt y no pasaba por el hook: los UPDATE
+// con sentencias preparadas no se replicaban. Esta subclase sí los replica.
+if (!class_exists('ComisionesSyncMySQLiStatement', false)) {
+    class ComisionesSyncMySQLiStatement extends mysqli_stmt
+    {
+        private string $cs_sql;
+
+        public function __construct(mysqli $link, string $query)
+        {
+            parent::__construct($link, $query);
+            $this->cs_sql = $query;
+        }
+
+        public function execute(?array $params = null): bool
+        {
+            $ok = parent::execute($params);
+            if ($ok) {
+                if (preg_match('/^\s*DELETE\b/i', $this->cs_sql)) {
+                    cs_replicar_borrado($this->cs_sql, $params ?? array(), 'mysqli-stmt');
+                } else {
+                    cs_replicar_recalculo_comisiones($this->cs_sql, $params ?? array(), 'mysqli-stmt');
+                }
+            }
+            return $ok;
         }
     }
 }
@@ -263,7 +360,31 @@ if (!class_exists('ComisionesSyncMySQLi', false)) {
         {
             $resultado = parent::query($query, $result_mode);
             if ($resultado !== false) {
-                cs_replicar_recalculo_comisiones($query, array(), 'mysqli');
+                if (preg_match('/^\s*DELETE\b/i', $query)) {
+                    cs_replicar_borrado($query, array(), 'mysqli');
+                } else {
+                    cs_replicar_recalculo_comisiones($query, array(), 'mysqli');
+                }
+            }
+            return $resultado;
+        }
+
+        public function prepare(string $query): mysqli_stmt|false
+        {
+            try {
+                return new ComisionesSyncMySQLiStatement($this, $query);
+            } catch (Throwable $e) {
+                return parent::prepare($query);
+            }
+        }
+
+        public function multi_query(string $query): bool
+        {
+            $resultado = parent::multi_query($query);
+            if ($resultado) {
+                foreach (array_filter(array_map('trim', explode(';', $query))) as $q) {
+                    cs_replicar_recalculo_comisiones($q, array(), 'mysqli-multi');
+                }
             }
             return $resultado;
         }
