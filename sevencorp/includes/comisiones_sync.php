@@ -26,6 +26,12 @@ function cs_columnas_sincronizadas() {
             'volumen', 'volumen_total', 'peso', 'peso_total',
             'tipo', 'ubicacion', 'id_cliente', 'fecha_reg',
         ),
+        // Stock de productos: actualizaciones locales (órdenes de compra,
+        // fabricación, tránsito, ajustes) deben reflejarse en remoto.
+        'tab_productos' => array(
+            'cantidad_fabricando', 'cantidad_transito',
+            'cantidad_existencia', 'cantidad_existencia_almacen',
+        ),
     );
 }
 
