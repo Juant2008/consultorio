@@ -16,6 +16,11 @@
 
 require_once('coneccion/connection.php');
 require_once(__DIR__ . '/logica/pedido_rapido_lib.php');
+require_once(__DIR__ . '/includes/comisiones_sync.php');
+// Este flujo replica el remoto explícitamente (pr_guardar_factura con
+// $es_local=false). Si el hook también replicara, el stock se descontaría
+// dos veces en el remoto.
+cs_silenciar_replicacion();
 pr_sesion_ok();
 
 /* ------------------------------------------------------------------ */
