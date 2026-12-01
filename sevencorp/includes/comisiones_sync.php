@@ -327,6 +327,7 @@ if (!class_exists('ComisionesSyncMySQLiStatement', false)) {
     class ComisionesSyncMySQLiStatement extends mysqli_stmt
     {
         private string $cs_sql;
+        private array $cs_params = array();
 
         public function __construct(mysqli $link, string $query)
         {
@@ -334,14 +335,33 @@ if (!class_exists('ComisionesSyncMySQLiStatement', false)) {
             $this->cs_sql = $query;
         }
 
+        // mysqli enlaza los valores con bind_param(), no con execute().
+        // Se guardan por referencia para poder replicar la sentencia real.
+        public function bind_param(string $types, mixed &...$vars): bool
+        {
+            $this->cs_params = array();
+            foreach ($vars as &$v) {
+                $this->cs_params[] = &$v;
+            }
+            return parent::bind_param($types, ...$vars);
+        }
+
         public function execute(?array $params = null): bool
         {
             $ok = parent::execute($params);
             if ($ok) {
+                if ($params === null && $this->cs_params) {
+                    $params = array();
+                    foreach ($this->cs_params as &$v) {
+                        $params[] = $v;
+                    }
+                    unset($v);
+                }
+                $params = $params ?? array();
                 if (preg_match('/^\s*DELETE\b/i', $this->cs_sql)) {
-                    cs_replicar_borrado($this->cs_sql, $params ?? array(), 'mysqli-stmt');
+                    cs_replicar_borrado($this->cs_sql, $params, 'mysqli-stmt');
                 } else {
-                    cs_replicar_recalculo_comisiones($this->cs_sql, $params ?? array(), 'mysqli-stmt');
+                    cs_replicar_recalculo_comisiones($this->cs_sql, $params, 'mysqli-stmt');
                 }
             }
             return $ok;
