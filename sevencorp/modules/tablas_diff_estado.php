@@ -57,7 +57,7 @@ $td_reglas = array(
         'activo'       => 'actualizar_estado_cliente.php (botón ACTIVO en buscar_clientes*.php)',
         'especialidad' => 'clientes_crear_validar.php (alta de cliente / texto con emoji)',
         'hora_reg'     => 'clientes_crear_validar.php (alta de cliente)',
-        'descuento'    => 'edición del cliente en la web (solo remoto; sincronizar baja el SI a local)',
+        'descuento'    => 'edición del cliente en la web (remoto manda en descuento; se baja solo al local)',
     ),
     'tab_facturas' => array(
         'whatsapp_notificado' => 'notificador-facturas/notificador_local.js + notificador del hosting (SI gana sobre NO)',
@@ -93,6 +93,26 @@ try {
         $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $db->exec("SET NAMES utf8");
         $db->exec("SET SESSION group_concat_max_len = 16777216");
+    }
+
+    // descuento lo edita la web: se baja del remoto a local antes de comparar.
+    // Así la alerta no queda fija y al sincronizar no se revierte el cambio.
+    try {
+        $td_desc = array();
+        foreach ($td_remoto->query("SELECT id_cliente, descuento FROM tab_clientes") as $r) {
+            $td_desc[(string)$r['id_cliente']] = $r['descuento'];
+        }
+        $td_sel = $td_local->prepare("SELECT descuento FROM tab_clientes WHERE id_cliente = ?");
+        $td_upd = $td_local->prepare("UPDATE tab_clientes SET descuento = ? WHERE id_cliente = ?");
+        foreach ($td_desc as $td_id => $td_val) {
+            $td_sel->execute(array($td_id));
+            $td_actual = $td_sel->fetchColumn();
+            if ($td_actual === false) continue;
+            if ((string)$td_actual === (string)$td_val) continue;
+            $td_upd->execute(array($td_val, $td_id));
+        }
+    } catch (Throwable $td_e) {
+        // No bloquear la comparación si el remoto no responde.
     }
 
     $detalle = array();

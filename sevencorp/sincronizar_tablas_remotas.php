@@ -132,6 +132,36 @@ function resumenNotificaciones(PDO $local, PDO $remote, $tabla, $pk, array $colu
  * No escribe en el remoto: eso lo hace después la sincronización normal.
  * Regla: únicamente se baja un SI del remoto; nunca se baja un NO.
  */
+/**
+ * Baja una columna completa remoto -> local, sin reglas de SI/NO.
+ * Se usa para descuento: la web es la que manda en ese campo y puede tanto
+ * activarlo como quitarlo.
+ */
+function traerCampoRemotoALocal(PDO $local, PDO $remote, $tabla, $pk, $columna, $esCli) {
+    $mapa = array();
+    foreach ($remote->query("SELECT `$pk`, `$columna` FROM `$tabla`") as $f) {
+        $mapa[(string)$f[$pk]] = $f[$columna];
+    }
+    $st = $local->prepare("UPDATE `$tabla` SET `$columna` = ? WHERE `$pk` = ?");
+    $n = 0;
+    $local->beginTransaction();
+    try {
+        foreach ($local->query("SELECT `$pk`, `$columna` FROM `$tabla`") as $f) {
+            $id = (string)$f[$pk];
+            if (!array_key_exists($id, $mapa)) continue;
+            if ((string)$f[$columna] === (string)$mapa[$id]) continue;
+            $st->execute(array($mapa[$id], $id));
+            $n++;
+        }
+        $local->commit();
+    } catch (Exception $e) {
+        if ($local->inTransaction()) $local->rollBack();
+        throw $e;
+    }
+    salida("Remoto -> local: $n valores de $columna actualizados.", $esCli);
+    return $n;
+}
+
 function traerNotificacionesRemotoALocal(PDO $local, PDO $remote, $tabla, $pk, array $columnas, $esCli) {
     if (!$columnas) {
         salida('No hay columnas configuradas para bajar: nada que hacer.', $esCli);
@@ -430,9 +460,8 @@ $errores = array();
 $resultados = array();
 $sufijo = date('Ymd_His');
 $columnasRemoto = columnasRemotoALocal($local, $remote, 'tab_facturas', $columnasRemotoALocal);
-// descuento del cliente también se edita en la web (solo remoto). Si el
-// remoto dice SI, se baja a local antes de sincronizar para no borrarlo.
-$columnasClientes = columnasRemotoALocal($local, $remote, 'tab_clientes', array('descuento'));
+// descuento del cliente lo edita la web (remoto). Se baja siempre a local
+// antes de sincronizar, para no revertir un cambio hecho en internet.
 
 if ($accion === 'marcar_notificadas') {
     salida('=== MARCAR NOTIFICADAS EN REMOTO (pagadas, no anuladas) ===', $esCli);
@@ -473,13 +502,11 @@ if ($accion === 'marcar_notificadas') {
     } catch (Exception $e) {
         $errores[] = 'Error al bajar notificaciones: ' . $e->getMessage();
     }
-    if ($columnasClientes) {
-        salida('=== BAJANDO descuento de clientes (remoto -> local, SOLO SI) ===', $esCli);
-        try {
-            traerNotificacionesRemotoALocal($local, $remote, 'tab_clientes', 'id_cliente', $columnasClientes, $esCli);
-        } catch (Exception $e) {
-            $errores[] = 'Error al bajar descuentos de clientes: ' . $e->getMessage();
-        }
+    salida('=== BAJANDO descuento de clientes (remoto -> local) ===', $esCli);
+    try {
+        traerCampoRemotoALocal($local, $remote, 'tab_clientes', 'id_cliente', 'descuento', $esCli);
+    } catch (Exception $e) {
+        $errores[] = 'Error al bajar descuentos de clientes: ' . $e->getMessage();
     }
 } elseif ($accion === 'sincronizar') {
     salida('AVISO: NO se bajó whatsapp_notificado desde el remoto (--no-pull-notif).', $esCli);
