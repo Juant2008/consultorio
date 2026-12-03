@@ -21,6 +21,80 @@ function td_respuesta($estado, $texto, $tit, $tablas, $total, $error) {
     );
 }
 
+// Copia a local los datos de clientes que manda la web. La web edita los
+// clientes (teléfono, dirección, descuento, activo, etc.), así que sus valores
+// son los que deben quedar en local para no alertar en cada cambio.
+function td_pull_clientes(PDO $local, PDO $remoto) {
+    $colsRemoto = array();
+    foreach ($remoto->query("SHOW COLUMNS FROM tab_clientes") as $c) $colsRemoto[] = $c['Field'];
+    $colsLocal = array();
+    foreach ($local->query("SHOW COLUMNS FROM tab_clientes") as $c) $colsLocal[] = $c['Field'];
+    $cols = array_values(array_intersect($colsRemoto, $colsLocal));
+    $pk = 'id_cliente';
+    $colsSinPk = array_values(array_diff($cols, array($pk)));
+    if (!$colsSinPk) return 0;
+
+    $rem = array();
+    foreach ($remoto->query("SELECT * FROM tab_clientes") as $r) $rem[(string)$r[$pk]] = $r;
+    $loc = array();
+    foreach ($local->query("SELECT * FROM tab_clientes") as $r) $loc[(string)$r[$pk]] = $r;
+
+    $n = 0;
+    // Clientes nuevos creados en la web -> insertarlos en local.
+    foreach ($rem as $id => $rr) {
+        if (isset($loc[$id])) continue;
+        $campos = array(); $marks = array(); $vals = array();
+        foreach ($cols as $c) { $campos[] = "`$c`"; $marks[] = '?'; $vals[] = $rr[$c]; }
+        $st = $local->prepare("INSERT INTO tab_clientes (" . implode(',', $campos) . ") VALUES (" . implode(',', $marks) . ")");
+        $st->execute($vals);
+        $n++;
+    }
+    // Clientes existentes: copiar solo las columnas distintas.
+    foreach ($rem as $id => $rr) {
+        if (!isset($loc[$id])) continue;
+        $sets = array(); $vals = array();
+        foreach ($colsSinPk as $c) {
+            if ((string)$loc[$id][$c] !== (string)$rr[$c]) { $sets[] = "`$c` = ?"; $vals[] = $rr[$c]; }
+        }
+        if (!$sets) continue;
+        $vals[] = $id;
+        $st = $local->prepare("UPDATE tab_clientes SET " . implode(', ', $sets) . " WHERE `$pk` = ?");
+        $st->execute($vals);
+        $n++;
+    }
+    return $n;
+}
+
+// WhatsApp: si cualquier lado dice SI, se pone SI en ambos. Nunca se baja.
+function td_pull_whatsapp(PDO $local, PDO $remoto) {
+    $n = 0;
+    foreach (array('whatsapp_notificado', 'whatsapp_mora') as $col) {
+        // remoto SI -> local SI
+        $ids = array();
+        foreach ($remoto->query("SELECT id_factura FROM tab_facturas WHERE UPPER(TRIM(`$col`)) = 'SI'") as $r) {
+            $ids[] = (int)$r['id_factura'];
+        }
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $marks = implode(',', array_fill(0, count($chunk), '?'));
+            $st = $local->prepare("UPDATE tab_facturas SET `$col` = 'SI' WHERE UPPER(TRIM(`$col`)) <> 'SI' AND id_factura IN ($marks)");
+            $st->execute($chunk);
+            $n += $st->rowCount();
+        }
+        // local SI -> remoto SI
+        $ids = array();
+        foreach ($local->query("SELECT id_factura FROM tab_facturas WHERE UPPER(TRIM(`$col`)) = 'SI'") as $r) {
+            $ids[] = (int)$r['id_factura'];
+        }
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $marks = implode(',', array_fill(0, count($chunk), '?'));
+            $st = $remoto->prepare("UPDATE tab_facturas SET `$col` = 'SI' WHERE UPPER(TRIM(`$col`)) <> 'SI' AND id_factura IN ($marks)");
+            $st->execute($chunk);
+            $n += $st->rowCount();
+        }
+    }
+    return $n;
+}
+
 // De "programa.php (razón)" a array de programas para la alerta del header.
 function td_programa_nombre($texto) {
     $texto = preg_replace('/\s*\(.*$/', '', (string)$texto);
@@ -95,22 +169,11 @@ try {
         $db->exec("SET SESSION group_concat_max_len = 16777216");
     }
 
-    // descuento lo edita la web: se baja del remoto a local antes de comparar.
-    // Así la alerta no queda fija y al sincronizar no se revierte el cambio.
+    // La web manda en clientes y notificaciones. Se alinean antes de comparar
+    // para que el header no quede mostrando diferencias que ya se corrigieron.
     try {
-        $td_desc = array();
-        foreach ($td_remoto->query("SELECT id_cliente, descuento FROM tab_clientes") as $r) {
-            $td_desc[(string)$r['id_cliente']] = $r['descuento'];
-        }
-        $td_sel = $td_local->prepare("SELECT descuento FROM tab_clientes WHERE id_cliente = ?");
-        $td_upd = $td_local->prepare("UPDATE tab_clientes SET descuento = ? WHERE id_cliente = ?");
-        foreach ($td_desc as $td_id => $td_val) {
-            $td_sel->execute(array($td_id));
-            $td_actual = $td_sel->fetchColumn();
-            if ($td_actual === false) continue;
-            if ((string)$td_actual === (string)$td_val) continue;
-            $td_upd->execute(array($td_val, $td_id));
-        }
+        td_pull_clientes($td_local, $td_remoto);
+        td_pull_whatsapp($td_local, $td_remoto);
     } catch (Throwable $td_e) {
         // No bloquear la comparación si el remoto no responde.
     }
