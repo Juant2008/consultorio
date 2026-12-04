@@ -265,14 +265,54 @@ function cs_alinear_factura_remoto_interno($nro_factura, $mysqli_local) {
 if (!class_exists('ComisionesSyncStatement', false)) {
     class ComisionesSyncStatement extends PDOStatement
     {
+        private array $cs_bound = array();
+
+        // PDO también puede enlazar con bindParam()/bindValue(); en ese caso
+        // execute() no recibe los valores y la cola quedaba con la sentencia
+        // llena de :marcadores pero sin parámetros.
+        public function bindValue(string|int $param, mixed $value, int $type = PDO::PARAM_STR): bool
+        {
+            $this->cs_bound[$param] = $value;
+            return parent::bindValue($param, $value, $type);
+        }
+
+        public function bindParam(string|int $param, mixed &$var, int $type = PDO::PARAM_STR, int $maxLength = 0, mixed $driverOptions = null): bool
+        {
+            $this->cs_bound[$param] = &$var;
+            return parent::bindParam($param, $var, $type, $maxLength, $driverOptions);
+        }
+
         public function execute(?array $params = null): bool
         {
-            $ok = parent::execute($params);
+            // Un deadlock (1213) o lock wait timeout (1205) en una sentencia
+            // suelta se reintenta; dentro de una transacción se deja subir
+            // porque MySQL ya la revirtió y el llamador debe reiniciarla.
+            $intentos = 0;
+            while (true) {
+                try {
+                    $ok = parent::execute($params);
+                    break;
+                } catch (PDOException $e) {
+                    $code = (int)($e->errorInfo[1] ?? 0);
+                    $pdo  = $GLOBALS['cs_pdo_local'] ?? null;
+                    $enTx = ($pdo instanceof PDO) ? $pdo->inTransaction() : false;
+                    if (!$enTx && $intentos < 2 && ($code === 1213 || $code === 1205)) {
+                        $intentos++;
+                        usleep(150000);
+                        continue;
+                    }
+                    throw $e;
+                }
+            }
             if ($ok) {
+                if (($params === null || $params === array()) && $this->cs_bound) {
+                    $params = $this->cs_bound;
+                }
+                $params = $params ?? array();
                 if (preg_match('/^\s*DELETE\b/i', $this->queryString)) {
-                    cs_replicar_borrado($this->queryString, (array)$params);
+                    cs_replicar_borrado($this->queryString, $params);
                 } else {
-                    cs_replicar_recalculo_comisiones($this->queryString, (array)$params);
+                    cs_replicar_recalculo_comisiones($this->queryString, $params);
                 }
             }
             return $ok;
@@ -286,6 +326,7 @@ if (!class_exists('ComisionesSyncPDO', false)) {
         public function __construct(string $dsn, ?string $username = null, ?string $password = null, ?array $options = null)
         {
             parent::__construct($dsn, $username, $password, $options);
+            $GLOBALS['cs_pdo_local'] = $this;
             $this->setAttribute(PDO::ATTR_STATEMENT_CLASS, array('ComisionesSyncStatement'));
         }
 

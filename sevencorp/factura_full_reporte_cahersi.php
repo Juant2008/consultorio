@@ -1157,11 +1157,11 @@ if (pass3=="Seleccione") {
 
 }
 <?php  
-$sql1="UPDATE tab_facturas_reng AS C  INNER JOIN tab_productos as v on c.id_producto=v.id_producto set c.volumen=v.volumen, c.volumen_total = v.volumen*c.cantidad ";
+$sql1="UPDATE tab_facturas_reng AS C  INNER JOIN tab_productos as v on c.id_producto=v.id_producto set c.volumen=v.volumen, c.volumen_total = v.volumen*c.cantidad WHERE c.id_factura = " . (int)($id_factura ?? 0) . " ";
 $query = $mysqli->query($sql1);
 if (function_exists('cs_replicar_recalculo_comisiones')) { cs_replicar_recalculo_comisiones($sql1); }
 
-$sql1="UPDATE tab_facturas_reng AS C  INNER JOIN tab_productos as v on c.id_producto=v.id_producto set c.peso=v.peso, c.peso_total = v.peso*c.cantidad";
+$sql1="UPDATE tab_facturas_reng AS C  INNER JOIN tab_productos as v on c.id_producto=v.id_producto set c.peso=v.peso, c.peso_total = v.peso*c.cantidad WHERE c.id_factura = " . (int)($id_factura ?? 0) . "";
 $query = $mysqli->query($sql1);
 if (function_exists('cs_replicar_recalculo_comisiones')) { cs_replicar_recalculo_comisiones($sql1); }
 ?>
