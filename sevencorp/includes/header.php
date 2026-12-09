@@ -237,6 +237,9 @@ $dolarParalelo = obtener_dolar_header('paralelo');
 $dolarBinance  = obtener_dolar_header('binance');
 $euroOficial   = obtener_dolar_header('euro');
 
+// Estado del auto-reparador de tablas (botón del header).
+$auto_repair_off = is_file(__DIR__ . '/../modules/auto_reparacion.disabled');
+
 // --- TÍTULO DINÁMICO DE LA PÁGINA ---
 if (isset($titulo_pagina) && trim((string)$titulo_pagina) !== '') {
     $titulo_mostrar = trim((string)$titulo_pagina);
@@ -565,7 +568,17 @@ if (isset($titulo_pagina) && trim((string)$titulo_pagina) !== '') {
                 <li class="nav-item"><a class="nav-link" href="#" onclick="printe()" id="Imprimir"><i class="fas fa-print me-1"></i> Imprimir</a></li>
                 <li class="nav-item"><a class="nav-link" href="/sevencorp/REPUESTOS2.php" target="_blank"><i class="fas fa-box me-1"></i> Recursos</a></li>
                 <li class="nav-item"><a class="nav-link" href="generar_alerta.php" target="_blank"><i class="fas fa-bell me-1"></i> Alerta</a></li>
-                
+                <li class="nav-item">
+                    <a class="nav-link" href="/sevencorp/modules/auto_reparacion_toggle.php?accion=toggle"
+                       title="<?php echo $auto_repair_off ? 'Activar el reparador automático' : 'Desactivar el reparador automático'; ?>"
+                       onclick="return confirm('<?php echo $auto_repair_off ? '¿Activar' : '¿Desactivar'; ?> el reparador automático de tablas?');">
+                        <span style="display:inline-block; padding:4px 9px; border-radius:4px; font-size:12px; font-weight:700; color:#fff; background:<?php echo $auto_repair_off ? '#dc3545' : '#198754'; ?>;">
+                            <i class="fas fa-<?php echo $auto_repair_off ? 'play' : 'pause'; ?> me-1"></i>
+                            REPARADOR <?php echo $auto_repair_off ? 'OFF' : 'ON'; ?>
+                        </span>
+                    </a>
+                </li>
+
                 <li class="nav-item border-start border-secondary ps-3">
                     <span class="fw-bold" style="color: var(--gold) !important; font-size: 13px;">
                         <?php echo isset($_SESSION['porcentaje']) ? "VIGENTE: " . number_format((1 - $_SESSION['porcentaje']) * 100, 0) . "%" : ""; ?>
@@ -738,7 +751,7 @@ require_once(__DIR__ . '/../modules/alerta_tablas_header.php');
         <a href="compras_mercancia_por_producto.php"> Compras Mercancia</a>
         <a href="registrar_entradas.php"> Reposicion Productos</a>
         <a href="cargador_cotizaciones.php">Cargar Cotizaciones</a> 
-        <a href="cargador_facturas.php">Cargar Compras</a>         
+        <!-- Deshabilitado: use Nueva/Proforma para vincular la compra con la OC -->
         <a href="packing_list_almacen.php">Packing List Almacen</a>   
         <a href="analisis_productos.php"> Analisis Productos</a>
         <a href="margenes_ganancia.php"  target="_blank"> Margenes Ganancia</a>        

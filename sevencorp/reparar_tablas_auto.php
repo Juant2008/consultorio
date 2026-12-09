@@ -29,6 +29,14 @@ $root = __DIR__;
 $logFile  = $root . '/modules/auto_reparacion.log';
 $lockFile = $root . '/modules/auto_reparacion.lock';
 
+// El botón del header desactiva las pasadas automáticas. El .bat manual
+// pasa --force y siempre repara.
+$force = in_array('--force', $argv ?? array(), true);
+if (!$force && is_file($root . '/modules/auto_reparacion.disabled')) {
+    echo "Auto-reparación desactivada. Use --force para ejecutar igual.\n";
+    exit(0);
+}
+
 $lock = @fopen($lockFile, 'c');
 if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
     echo "Ya hay una reparación automática en curso.\n";
