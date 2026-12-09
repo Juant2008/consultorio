@@ -29,6 +29,7 @@ if (!empty($td_estado['tablas']) && is_array($td_estado['tablas'])) {
 }
 $td_detalle = $td_partes ? implode(', ', $td_partes) : 'diferencias detectadas';
 $td_total   = isset($td_estado['total']) ? (int)$td_estado['total'] : 0;
+$auto_repair_activo = !is_file(__DIR__ . '/auto_reparacion.disabled');
 ?>
 <style>
 /* Estilos con !important para ganar a la regla global que pone todo el texto en blanco. */
@@ -102,11 +103,17 @@ $td_total   = isset($td_estado['total']) ? (int)$td_estado['total'] : 0;
                 $td_causas_txt[] = htmlspecialchars((string)$td_causa, ENT_QUOTES);
             }
             echo implode(' · ', $td_causas_txt);
-            ?>. Revisar/arreglar ese programa antes de sincronizar.
+            ?>. <?php echo $auto_repair_activo ? 'El auto-reparador lo corrige solo.' : 'Revisar/arreglar ese programa antes de sincronizar.'; ?>
         </span>
     <?php endif; ?>
+    <?php if (!$auto_repair_activo): ?>
     <a href="sincronizar_tablas_remotas.php" target="_blank"
        title="Abre el script de sincronización en una pestaña nueva">
         Correr sincronizar_tablas_remotas.php <i class="fas fa-external-link-alt"></i>
     </a>
+    <?php else: ?>
+        <span style="font-weight:700; color:#166534 !important;">
+            <i class="fas fa-robot me-1"></i> Auto-reparador activo: se corrige solo (max. 5 min).
+        </span>
+    <?php endif; ?>
 </div>
