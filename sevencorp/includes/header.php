@@ -324,6 +324,10 @@ if (isset($titulo_pagina) && trim((string)$titulo_pagina) !== '') {
         .navbar-custom .navbar { padding-top: 0 !important; padding-bottom: 0 !important; }
         .navbar-custom .navbar-brand { padding-top: 0; padding-bottom: 0; }
         .navbar-custom .navbar-brand img { height: 26px; }
+        /* La barra superior siempre visible: si no cabe, los botones pasan a otra línea. */
+        .navbar-custom .navbar-collapse { display: flex !important; flex-basis: auto; }
+        .navbar-custom .navbar-nav { flex-direction: row; flex-wrap: wrap; row-gap: 4px; }
+        .navbar-custom .navbar-toggler { display: none !important; }
 
         .nav-link { color: var(--gray) !important; transition: 0.3s; font-weight: 500; font-size: 11px; padding: 3px 6px; }
         .nav-link:hover { color: var(--accent) !important; }
@@ -591,6 +595,22 @@ if (isset($titulo_pagina) && trim((string)$titulo_pagina) !== '') {
         </div>
     </div>
 </nav>
+<script>
+(function () {
+    function ajustarAlturaHeader() {
+        var nav = document.querySelector('.navbar-custom');
+        if (nav) {
+            document.body.style.paddingTop = nav.offsetHeight + 'px';
+        }
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', ajustarAlturaHeader);
+    } else {
+        ajustarAlturaHeader();
+    }
+    window.addEventListener('resize', ajustarAlturaHeader);
+})();
+</script>
 
 <?php
 // Alerta si las 5 tablas local/remota no coinciden (cacheada 5 min).
