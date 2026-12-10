@@ -9,7 +9,8 @@
 session_start();
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 
-if (!isset($_SESSION['usuario']) || trim((string)$_SESSION['usuario']) === '') {
+$logeado = isset($_SESSION['usuario']) || isset($_SESSION['id_usuario']) || isset($_SESSION['nombre']);
+if (!$logeado) {
     http_response_code(403);
     echo 'No autorizado';
     exit;

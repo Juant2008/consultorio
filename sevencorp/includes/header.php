@@ -90,7 +90,7 @@ function dolar_precargar() {
     foreach (array('oficial', 'paralelo', 'binance', 'euro') as $t) {
         if (!dolar_cache_vigente($t)) {
             $pendientes[$t] = dolar_api_url($t);
-            $timeouts[$t]   = 2;
+            $timeouts[$t]   = 6;
         }
     }
 
@@ -569,9 +569,9 @@ if (isset($titulo_pagina) && trim((string)$titulo_pagina) !== '') {
                 <li class="nav-item"><a class="nav-link" href="/sevencorp/REPUESTOS2.php" target="_blank"><i class="fas fa-box me-1"></i> Recursos</a></li>
                 <li class="nav-item"><a class="nav-link" href="generar_alerta.php" target="_blank"><i class="fas fa-bell me-1"></i> Alerta</a></li>
                 <li class="nav-item">
-                    <a class="nav-link" href="/sevencorp/modules/auto_reparacion_toggle.php?accion=toggle"
+                    <a class="nav-link" href="/sevencorp/modules/auto_reparacion_toggle.php?accion=<?php echo $auto_repair_off ? 'on' : 'off'; ?>"
                        title="<?php echo $auto_repair_off ? 'Activar el reparador automático' : 'Desactivar el reparador automático'; ?>"
-                       onclick="return confirm('<?php echo $auto_repair_off ? '¿Activar' : '¿Desactivar'; ?> el reparador automático de tablas?');">
+
                         <span style="display:inline-block; padding:4px 9px; border-radius:4px; font-size:12px; font-weight:700; color:#fff; background:<?php echo $auto_repair_off ? '#dc3545' : '#198754'; ?>;">
                             <i class="fas fa-<?php echo $auto_repair_off ? 'play' : 'pause'; ?> me-1"></i>
                             REPARADOR <?php echo $auto_repair_off ? 'OFF' : 'ON'; ?>

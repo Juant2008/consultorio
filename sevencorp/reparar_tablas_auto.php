@@ -21,7 +21,7 @@
  * Log: modules/auto_reparacion.log
  */
 
-set_time_limit(0);
+set_time_limit(240);
 ini_set('memory_limit', '512M');
 date_default_timezone_set('America/Caracas');
 
@@ -53,6 +53,28 @@ function auto_log($msg) {
     echo $line;
 }
 
+// Si el header ya comparó y no hay diferencias, no hace falta escanear las
+// 40.000 filas otra vez. Si hay diferencias, se procesan solo las tablas
+// afectadas. Si la caché está vieja (más de 5 min), se revisan todas.
+$cacheFile = $root . '/modules/cache_tablas_diff.json';
+$tablasProcesar = array('tab_clientes', 'tab_productos', 'tab_correlativos', 'tab_facturas', 'tab_facturas_reng');
+if (is_file($cacheFile) && (time() - (int)filemtime($cacheFile) < 300)) {
+    $cache = json_decode((string)@file_get_contents($cacheFile), true);
+    if (is_array($cache) && isset($cache['total']) && (int)$cache['total'] === 0) {
+        auto_log('Sin diferencias según el header; no hace falta escanear.');
+        flock($lock, LOCK_UN);
+        fclose($lock);
+        exit(0);
+    }
+    if (is_array($cache) && !empty($cache['tablas'])) {
+        $solo = array();
+        foreach ($cache['tablas'] as $t => $info) {
+            if (!empty($info['diff'])) $solo[] = $t;
+        }
+        if ($solo) $tablasProcesar = $solo;
+    }
+}
+
 function auto_pk($tabla) {
     $map = array(
         'tab_clientes'      => 'id_cliente',
@@ -72,11 +94,26 @@ function auto_cols(PDO $db, $tabla) {
     return $cols;
 }
 
-function auto_fetch(PDO $db, $tabla, $pk, array $cols) {
+function auto_hashes(PDO $db, $tabla, $pk, array $cols) {
     $lista = '`' . implode('`,`', $cols) . '`';
     $out = array();
-    foreach ($db->query("SELECT $lista FROM `$tabla`") as $r) {
-        $out[(string)$r[$pk]] = $r;
+    foreach ($db->query("SELECT `$pk`, MD5(CONCAT_WS('|', $lista)) AS fp FROM `$tabla`") as $r) {
+        $out[(string)$r[$pk]] = (string)$r['fp'];
+    }
+    return $out;
+}
+
+function auto_fetch_ids(PDO $db, $tabla, $pk, array $cols, array $ids) {
+    if (!$ids) return array();
+    $lista = '`' . implode('`,`', $cols) . '`';
+    $out = array();
+    foreach (array_chunk($ids, 500) as $chunk) {
+        $marks = implode(',', array_fill(0, count($chunk), '?'));
+        $st = $db->prepare("SELECT $lista FROM `$tabla` WHERE `$pk` IN ($marks)");
+        $st->execute($chunk);
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $out[(string)$r[$pk]] = $r;
+        }
     }
     return $out;
 }
@@ -143,6 +180,9 @@ foreach (array($local, $remoto) as $db) {
     $db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
 }
 $remoto->exec('SET NAMES utf8');
+$remoto->setAttribute(PDO::ATTR_TIMEOUT, 20);
+try { $remoto->exec('SET SESSION max_execution_time=120000'); } catch (Throwable $e) {}
+try { $local->exec('SET SESSION max_execution_time=120000'); } catch (Throwable $e) {}
 
 auto_log('=== INICIO auto-reparación ===');
 
@@ -157,21 +197,31 @@ try {
     auto_log('Aviso cola de reintentos: ' . $e->getMessage());
 }
 
-$tablas = array('tab_clientes', 'tab_productos', 'tab_correlativos', 'tab_facturas', 'tab_facturas_reng');
 $resumen = array();
 $totalCambios = 0;
 
 try {
-    foreach ($tablas as $tabla) {
+    foreach ($tablasProcesar as $tabla) {
         $pk = auto_pk($tabla);
         $cols = array_values(array_intersect(auto_cols($local, $tabla), auto_cols($remoto, $tabla)));
         if (!$pk || !$cols) {
             auto_log("$tabla: sin columnas comunes; se omite.");
             continue;
         }
+        auto_log("$tabla: comparando...");
 
-        $L = auto_fetch($local, $tabla, $pk, $cols);
-        $R = auto_fetch($remoto, $tabla, $pk, $cols);
+        // Comparar primero solo hashes (32 caracteres por fila) para no
+        // traer por internet las descripciones completas de 6.500 productos.
+        $HL = auto_hashes($local, $tabla, $pk, $cols);
+        $HR = auto_hashes($remoto, $tabla, $pk, $cols);
+        $soloLocalIds  = array_keys(array_diff_key($HL, $HR));
+        $soloRemotoIds = array_keys(array_diff_key($HR, $HL));
+        $difIds = array();
+        foreach ($HL as $id => $fp) {
+            if (isset($HR[$id]) && $HR[$id] !== $fp) $difIds[] = (string)$id;
+        }
+        $L = auto_fetch_ids($local, $tabla, $pk, $cols, array_merge($soloLocalIds, $difIds));
+        $R = auto_fetch_ids($remoto, $tabla, $pk, $cols, array_merge($soloRemotoIds, $difIds));
 
         // Renglones: corregir totales con el volumen/peso real del producto.
         $fixLocal = array();
@@ -198,6 +248,41 @@ try {
                 $n = auto_batch($local, $tabla, $pk, $cols, $fixLocal);
                 $resumen[] = "$tabla: $n totales corregidos en local";
                 $totalCambios += $n;
+            }
+        }
+
+        // Facturas: comision_por_despacho se calcula con comision*0.02 en
+        // LA GUAIRA/HIGUEROTE. Se fija en ambos lados para que ningún reporte
+        // con otra fórmula vuelva a crear la diferencia.
+        if ($tabla === 'tab_facturas') {
+            $fixL = array();
+            $fixR = array();
+            foreach ($L as $id => $fila) {
+                $zona = strtoupper(trim((string)$fila['zona']));
+                if ($zona !== 'LA GUAIRA' && $zona !== 'HIGUEROTE') continue;
+                $esperado = round((float)$fila['comision'] * 0.02, 2);
+                if (abs((float)$fila['comision_por_despacho'] - $esperado) > 0.005) {
+                    $fixL[$id] = $esperado;
+                    $L[$id]['comision_por_despacho'] = $esperado;
+                }
+                if (isset($R[$id]) && abs((float)$R[$id]['comision_por_despacho'] - $esperado) > 0.005) {
+                    $fixR[$id] = $esperado;
+                    $R[$id]['comision_por_despacho'] = $esperado;
+                }
+            }
+            if ($fixL) {
+                $st = $local->prepare('UPDATE tab_facturas SET comision_por_despacho=? WHERE id_factura=?');
+                foreach ($fixL as $id => $val) $st->execute(array($val, $id));
+                $resumen[] = 'tab_facturas: ' . count($fixL) . ' comisiones por despacho corregidas en local';
+                $totalCambios += count($fixL);
+                auto_log('tab_facturas: ' . count($fixL) . ' comisiones por despacho corregidas en local.');
+            }
+            if ($fixR) {
+                $st = $remoto->prepare('UPDATE tab_facturas SET comision_por_despacho=? WHERE id_factura=?');
+                foreach ($fixR as $id => $val) $st->execute(array($val, $id));
+                $resumen[] = 'tab_facturas: ' . count($fixR) . ' comisiones por despacho corregidas en remoto';
+                $totalCambios += count($fixR);
+                auto_log('tab_facturas: ' . count($fixR) . ' comisiones por despacho corregidas en remoto.');
             }
         }
 
@@ -244,6 +329,9 @@ try {
         if ($n > 0) {
             $resumen[] = "$tabla: $n fila(s) reparadas";
             $totalCambios += $n;
+            auto_log("$tabla: $n fila(s) reparadas.");
+        } else {
+            auto_log("$tabla: sin diferencias.");
         }
     }
 
