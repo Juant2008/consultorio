@@ -1837,7 +1837,7 @@ return $tfecha;
         }
 
         try {
-            $sql4 = 'update tab_facturas a set a.comision_por_despacho = a.comision*0.02
+            $sql4 = 'update tab_facturas a set a.comision_por_despacho = ROUND(a.total_desc*0.02, 2)
                      where (zona = "LA GUAIRA" OR ZONA = "HIGUEROTE") and a.id_cliente = ' . (int)$id_cliente;
             $pdo_conn->exec($sql4);
         } catch (Throwable $e) {
@@ -2505,7 +2505,7 @@ if ($row['abono_bolivares'] == "SI") {
             total_desc=<?php echo $row['total_desc']; ?>" class="button-style button-green  ancho-fijo">Ver/Factura</a>
     </div>
     <div class="dropdown" align="center">
-        <a href="factura_ferraz_caracas_nueva.php?
+        <a href="factura_ferraz_caracas_nueva2.php?
             id_factura=<?php echo $row['id_factura']; ?>&
             nro_factura=<?php echo $row['nro_factura']; ?>&
             fecha_reg=<?php echo $row['fecha_reg']; ?>&

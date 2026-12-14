@@ -197,7 +197,7 @@ return $tfecha;
 				$query2 -> execute(); 
 				$results = $query2 -> fetchAll(PDO::FETCH_OBJ);
 
- 	$sql4='update tab_facturas a set a.comision_por_despacho = a.comision*0.02   where zona = "LA GUAIRA" OR ZONA="HIGUEROTE"';
+ 	$sql4='update tab_facturas a set a.comision_por_despacho = ROUND(a.total_desc*0.02, 2)   where zona = "LA GUAIRA" OR ZONA="HIGUEROTE"';
 				$query2 = $pdo_conn -> prepare($sql4); 
 				$query2 -> execute(); 
 				$results = $query2 -> fetchAll(PDO::FETCH_OBJ);
@@ -248,7 +248,7 @@ return $tfecha;
 				$query2 -> execute(); 
 				$results = $query2 -> fetchAll(PDO::FETCH_OBJ);
 
- 	$sql4='update tab_facturas a set a.comision_por_despacho = a.comision*0.02   where zona = "LA GUAIRA" OR ZONA="HIGUEROTE"';
+ 	$sql4='update tab_facturas a set a.comision_por_despacho = ROUND(a.total_desc*0.02, 2)   where zona = "LA GUAIRA" OR ZONA="HIGUEROTE"';
 				$query2 = $pdo_conn -> prepare($sql4); 
 				$query2 -> execute(); 
 				$results = $query2 -> fetchAll(PDO::FETCH_OBJ);

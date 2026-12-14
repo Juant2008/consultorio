@@ -174,7 +174,14 @@ if (empty($u[1]) || empty($p[1]) || empty($h[1]) || empty($d[1])) {
 }
 
 $local  = new PDO('mysql:host=localhost;dbname=venezon;charset=utf8', 'root', '');
-$remoto = new PDO("mysql:host={$h[1]};dbname={$d[1]};charset=utf8", $u[1], $p[1]);
+try {
+    $remoto = new PDO("mysql:host={$h[1]};dbname={$d[1]};charset=utf8", $u[1], $p[1]);
+} catch (Throwable $e) {
+    auto_log('Remoto no disponible: ' . $e->getMessage());
+    flock($lock, LOCK_UN);
+    fclose($lock);
+    exit(1);
+}
 foreach (array($local, $remoto) as $db) {
     $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
@@ -251,7 +258,7 @@ try {
             }
         }
 
-        // Facturas: comision_por_despacho se calcula con comision*0.02 en
+        // Facturas: comision_por_despacho se calcula con total_desc*0.02 en
         // LA GUAIRA/HIGUEROTE. Se fija en ambos lados para que ningún reporte
         // con otra fórmula vuelva a crear la diferencia.
         if ($tabla === 'tab_facturas') {
@@ -260,12 +267,12 @@ try {
             foreach ($L as $id => $fila) {
                 $zona = strtoupper(trim((string)$fila['zona']));
                 if ($zona !== 'LA GUAIRA' && $zona !== 'HIGUEROTE') continue;
-                $esperado = round((float)$fila['comision'] * 0.02, 2);
-                if (abs((float)$fila['comision_por_despacho'] - $esperado) > 0.005) {
+                $esperado = round((float)$fila['total_desc'] * 0.02, 2);
+                if (abs((float)$fila['comision_por_despacho'] - $esperado) > 0.000001) {
                     $fixL[$id] = $esperado;
                     $L[$id]['comision_por_despacho'] = $esperado;
                 }
-                if (isset($R[$id]) && abs((float)$R[$id]['comision_por_despacho'] - $esperado) > 0.005) {
+                if (isset($R[$id]) && abs((float)$R[$id]['comision_por_despacho'] - $esperado) > 0.000001) {
                     $fixR[$id] = $esperado;
                     $R[$id]['comision_por_despacho'] = $esperado;
                 }

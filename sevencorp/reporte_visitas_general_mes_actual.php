@@ -50,7 +50,7 @@ $nombresMeses = array(1=>"Enero", 2=>"Febrero", 3=>"Marzo", 4=>"Abril", 5=>"Mayo
 $nombreMesActual = $nombresMeses[$mesActualNumero];
 
 // Actualización de comisiones
-$sql4 = 'UPDATE tab_facturas a SET a.comision_por_despacho = a.comision*0.02 WHERE zona = "LA GUAIRA" OR ZONA="HIGUEROTE"';
+$sql4 = 'UPDATE tab_facturas a SET a.comision_por_despacho = ROUND(a.total_desc*0.02, 2) WHERE zona = "LA GUAIRA" OR ZONA="HIGUEROTE"';
 $query2 = $pdo_conn->prepare($sql4); 
 $query2->execute(); 
 ?>
