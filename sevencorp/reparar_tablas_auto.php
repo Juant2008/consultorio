@@ -23,11 +23,24 @@
 
 set_time_limit(240);
 ini_set('memory_limit', '512M');
+@ini_set('mysqlnd.net_read_timeout', '20');
+@ini_set('mysqlnd.net_write_timeout', '20');
 date_default_timezone_set('America/Caracas');
 
 $root = __DIR__;
 $logFile  = $root . '/modules/auto_reparacion.log';
 $lockFile = $root . '/modules/auto_reparacion.lock';
+$pidFile  = $root . '/modules/auto_reparacion.pid';
+
+// Watchdog: si un proceso anterior quedó colgado más de 4 minutos, se mata
+// y se libera el lock para que la siguiente pasada pueda trabajar.
+if (is_file($pidFile) && (time() - (int)@filemtime($pidFile) > 240)) {
+    $oldPid = (int)trim((string)@file_get_contents($pidFile));
+    if ($oldPid > 0) @exec('taskkill /F /PID ' . $oldPid . ' 2>&1');
+    @unlink($lockFile);
+    @unlink($pidFile);
+    @file_put_contents($logFile, date('Y-m-d H:i:s') . " Watchdog: proceso $oldPid colgado; detenido.\n", FILE_APPEND);
+}
 
 // El botón del header desactiva las pasadas automáticas. El .bat manual
 // pasa --force y siempre repara.
@@ -42,6 +55,10 @@ if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
     echo "Ya hay una reparación automática en curso.\n";
     exit(0);
 }
+@file_put_contents($pidFile, (string)getmypid());
+register_shutdown_function(function () use ($pidFile) {
+    @unlink($pidFile);
+});
 
 function auto_log($msg) {
     global $logFile;
@@ -188,8 +205,8 @@ foreach (array($local, $remoto) as $db) {
 }
 $remoto->exec('SET NAMES utf8');
 $remoto->setAttribute(PDO::ATTR_TIMEOUT, 20);
-try { $remoto->exec('SET SESSION max_execution_time=120000'); } catch (Throwable $e) {}
-try { $local->exec('SET SESSION max_execution_time=120000'); } catch (Throwable $e) {}
+try { $remoto->exec('SET SESSION max_execution_time=30000'); } catch (Throwable $e) {}
+try { $local->exec('SET SESSION max_execution_time=60000'); } catch (Throwable $e) {}
 
 auto_log('=== INICIO auto-reparación ===');
 

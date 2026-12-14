@@ -1,4 +1,6 @@
 <?php
+@ini_set('mysqlnd.net_read_timeout', '20');
+@ini_set('mysqlnd.net_write_timeout', '20');
 // includes/remote_retry.php
 // Cola ligera de reintentos LOCAL -> REMOTO para escrituras que fallaron por
 // corte de luz, falta de internet o límite de conexiones del hosting.
