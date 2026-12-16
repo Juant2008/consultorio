@@ -21,6 +21,8 @@ const dbConfig = {
 const INTERVALO_REVISION = 60000; // Revisar la DB cada 60 segundos
 const DELAY_ENTRE_MENSAJES = 8000; // 8 segundos entre mensajes (Súper Seguro Anti-Ban)
 const LIMITE_POR_CICLO = 10;       // Máximo 10 mensajes por ciclo para no saturar el socket
+const FECHA_INICIO_NOTIFICACION = process.env.NOTIFICAR_DESDE || '2026-12-16';
+const SOLO_FACTURA = Number(process.env.NOTIFICAR_SOLO_FACTURA || 0);
 const sleep = (ms) => new Promise(res => setTimeout(res, ms));
 
 // ==========================================
@@ -123,19 +125,54 @@ async function marcarEnAmbas(poolLocal, poolRemoto, campo, id, nroFactura) {
 /**
  * FUNCIÓN DE NORMALIZACIÓN DE TELÉFONOS
  */
-function formatPhone(phone) {
+function cleanPhone(phone) {
     if (!phone) return null;
-    let clean = phone.replace(/\D/g, '');
+    let clean = String(phone).replace(/\D/g, '');
     if (clean.length === 0) return null;
-
     if (clean.startsWith('580')) {
         clean = '58' + clean.substring(3);
     } else if (clean.startsWith('0')) {
         clean = '58' + clean.substring(1);
-    } else if (!clean.startsWith('58')) {
+    } else if (clean.startsWith('58')) {
+        // ya tiene código de Venezuela
+    } else if (clean.length === 10) {
         clean = '58' + clean;
     }
-    return `${clean}@s.whatsapp.net`;
+    // Códigos internacionales (1, 34, ...) se dejan tal cual.
+    return clean;
+}
+
+function formatPhone(phone) {
+    const clean = cleanPhone(phone);
+    return clean ? `${clean}@s.whatsapp.net` : null;
+}
+
+async function resolverJid(sock, phones) {
+    const nums = [...new Set((phones || []).map(cleanPhone).filter(Boolean))];
+    for (const num of nums) {
+        try {
+            const res = await sock.onWhatsApp(num);
+            const hit = Array.isArray(res) ? res.find(x => x && x.exists) : null;
+            if (hit && hit.jid) return hit.jid;
+        } catch (e) {
+            // Si la consulta falla, se intenta el envío directo con este número.
+            return `${num}@s.whatsapp.net`;
+        }
+    }
+    return null;
+}
+
+async function enviarPrimero(sock, jids, payloadFn) {
+    for (const jid of jids) {
+        if (!jid) continue;
+        try {
+            await sock.sendMessage(jid, payloadFn());
+            return true;
+        } catch (e) {
+            console.error(`No se pudo enviar a ${jid}: ${e.message}`);
+        }
+    }
+    return false;
 }
 
 async function startNotificador() {
@@ -233,11 +270,22 @@ async function procesarFacturas(sock) {
         console.log(`🔍 ${new Date().toLocaleTimeString()} - Revisando base de datos...`);
 
         // --- 1. NOTIFICACIONES INMEDIATAS ---
+        let whereNuevas = "f.pagada = 'NO' AND f.whatsapp_notificado = 'NO'";
+        const paramsNuevas = [];
+        if (SOLO_FACTURA) {
+            whereNuevas += ' AND f.id_factura = ?';
+            paramsNuevas.push(SOLO_FACTURA);
+        } else {
+            whereNuevas += ' AND f.fecha_reg >= ?';
+            paramsNuevas.push(FECHA_INICIO_NOTIFICACION);
+        }
+        paramsNuevas.push(LIMITE_POR_CICLO);
         const [nuevas] = await pool.execute(
-            `SELECT f.id_factura, f.nro_factura, f.total, f.id_cliente, f.id_vendedor 
-             FROM tab_facturas f 
-             WHERE f.pagada = 'NO' AND f.whatsapp_notificado = 'NO' LIMIT ?`, 
-            [LIMITE_POR_CICLO]
+            `SELECT f.id_factura, f.nro_factura, f.total, f.id_cliente, f.id_vendedor
+             FROM tab_facturas f
+             WHERE ${whereNuevas}
+             ORDER BY f.id_factura DESC LIMIT ?`,
+            paramsNuevas
         );
 
         if (nuevas.length > 0) {
@@ -250,12 +298,14 @@ async function procesarFacturas(sock) {
 
         // --- 2. NOTIFICACIONES DE MORA (30 DÍAS) ---
         const [morosas] = await pool.execute(
-            `SELECT f.id_factura, f.nro_factura, f.total, f.id_cliente, f.id_vendedor 
-             FROM tab_facturas f 
-             WHERE f.pagada = 'NO' 
-             AND f.whatsapp_mora = 'NO' 
-             AND DATEDIFF(CURDATE(), f.fecha_reg) >= 30 LIMIT ?`, 
-            [LIMITE_POR_CICLO]
+            `SELECT f.id_factura, f.nro_factura, f.total, f.id_cliente, f.id_vendedor
+             FROM tab_facturas f
+             WHERE f.pagada = 'NO'
+             AND f.whatsapp_mora = 'NO'
+             AND f.fecha_reg >= ?
+             AND DATEDIFF(CURDATE(), f.fecha_reg) >= 30
+             ORDER BY f.fecha_reg ASC LIMIT ?`,
+            [FECHA_INICIO_NOTIFICACION, LIMITE_POR_CICLO]
         );
 
         if (morosas.length > 0) {
@@ -272,30 +322,50 @@ async function procesarFacturas(sock) {
         if (pool) await pool.end();
         if (poolRemoto) await poolRemoto.end();
     }
+
+    if (SOLO_FACTURA) {
+        await sleep(3000);
+        console.log('Factura específica procesada; cerrando.');
+        process.exit(0);
+    }
 }
 
 async function enviarNotificacionInmediata(sock, pool, poolRemoto, factura) {
     try {
-        const [[cliente]] = await pool.execute("SELECT nombres, celular FROM tab_clientes WHERE id_cliente = ?", [factura.id_cliente]);
-        const [[vendedor]] = await pool.execute("SELECT nombre, celular_vendedor FROM tab_vendedores WHERE id_vendedor = ?", [factura.id_vendedor]);
+        const [[cliente]] = await pool.execute("SELECT nombres, celular, telefono FROM tab_clientes WHERE id_cliente = ?", [factura.id_cliente]);
+        const [[vendedor]] = await pool.execute("SELECT nombre, celular_vendedor, telefono_vendedor FROM tab_vendedores WHERE id_vendedor = ?", [factura.id_vendedor]);
 
         if (cliente && vendedor) {
             const msgCliente = `📄 *Aviso de Facturación*\n\nHola *${cliente.nombres}*, se ha generado la factura *#${factura.nro_factura}* por un monto de *$${factura.total}*.`;
             const msgVendedor = `✅ *Nueva Venta*\n\nHola *${vendedor.nombre}*, se ha emitido la factura *#${factura.nro_factura}* al cliente *${cliente.nombres}*.`;
 
-            const jidCliente = formatPhone(cliente.celular);
-            const jidVendedor = formatPhone(vendedor.celular_vendedor);
+            const jidCliente = await resolverJid(sock, [cliente.celular, cliente.telefono]);
+            const jidVendedor = await resolverJid(sock, [vendedor.celular_vendedor, vendedor.telefono_vendedor]);
 
-            if (jidCliente) {
-                if (fs.existsSync(IMAGEN_PRODUCTOS)) {
-                    await sock.sendMessage(jidCliente, { image: fs.readFileSync(IMAGEN_PRODUCTOS), caption: msgCliente + '\n\n' + LEYENDA_IMAGEN });
-                } else {
-                    await sock.sendMessage(jidCliente, { text: msgCliente });
-                }
+            if (!jidCliente) {
+                console.error(`No se encontró WhatsApp del cliente para factura #${factura.nro_factura}`);
+                return;
             }
-            if (jidVendedor) await sock.sendMessage(jidVendedor, { text: msgVendedor });
+
+            const clienteOk = await enviarPrimero(sock, [jidCliente], () => {
+                if (fs.existsSync(IMAGEN_PRODUCTOS)) {
+                    return { image: fs.readFileSync(IMAGEN_PRODUCTOS), caption: msgCliente + '\n\n' + LEYENDA_IMAGEN };
+                }
+                return { text: msgCliente };
+            });
+
+            let adminOk = false;
+            if (jidVendedor) {
+                adminOk = await enviarPrimero(sock, [jidVendedor], () => ({ text: msgVendedor }));
+            }
+
+            if (!clienteOk) {
+                console.error(`No se pudo enviar WhatsApp al cliente de factura #${factura.nro_factura}`);
+                return;
+            }
 
             await marcarEnAmbas(pool, poolRemoto, 'whatsapp_notificado', factura.id_factura, factura.nro_factura);
+            if (!adminOk) console.warn(`No se pudo notificar al administrador/vendedor de factura #${factura.nro_factura}`);
             console.log(`[Inmediata] ✅ Enviada factura #${factura.nro_factura}`);
         }
     } catch (e) { console.error(`❌ Error enviando factura ${factura.id_factura}:`, e.message); }
@@ -303,26 +373,40 @@ async function enviarNotificacionInmediata(sock, pool, poolRemoto, factura) {
 
 async function enviarNotificacionMora(sock, pool, poolRemoto, factura) {
     try {
-        const [[cliente]] = await pool.execute("SELECT nombres, celular FROM tab_clientes WHERE id_cliente = ?", [factura.id_cliente]);
-        const [[vendedor]] = await pool.execute("SELECT nombre, celular_vendedor FROM tab_vendedores WHERE id_vendedor = ?", [factura.id_vendedor]);
+        const [[cliente]] = await pool.execute("SELECT nombres, celular, telefono FROM tab_clientes WHERE id_cliente = ?", [factura.id_cliente]);
+        const [[vendedor]] = await pool.execute("SELECT nombre, celular_vendedor, telefono_vendedor FROM tab_vendedores WHERE id_vendedor = ?", [factura.id_vendedor]);
 
         if (cliente && vendedor) {
             const msgCliente = `⚠️ *RECORDATORIO DE PAGO*\n\nEstimado *${cliente.nombres}*, le informamos que su factura *#${factura.nro_factura}* presenta un retraso de más de 30 días. Monto: *$${factura.total}*.`;
             const msgVendedor = `🚩 *ALERTA DE MORA*\n\nHola *${vendedor.nombre}*, el cliente *${cliente.nombres}* tiene la factura *#${factura.nro_factura}* vencida.`;
 
-            const jidCliente = formatPhone(cliente.celular);
-            const jidVendedor = formatPhone(vendedor.celular_vendedor);
+            const jidCliente = await resolverJid(sock, [cliente.celular, cliente.telefono]);
+            const jidVendedor = await resolverJid(sock, [vendedor.celular_vendedor, vendedor.telefono_vendedor]);
 
-            if (jidCliente) {
-                if (fs.existsSync(IMAGEN_PRODUCTOS)) {
-                    await sock.sendMessage(jidCliente, { image: fs.readFileSync(IMAGEN_PRODUCTOS), caption: msgCliente + '\n\n' + LEYENDA_IMAGEN });
-                } else {
-                    await sock.sendMessage(jidCliente, { text: msgCliente });
-                }
+            if (!jidCliente) {
+                console.error(`No se encontró WhatsApp del cliente para factura #${factura.nro_factura}`);
+                return;
             }
-            if (jidVendedor) await sock.sendMessage(jidVendedor, { text: msgVendedor });
+
+            const clienteOk = await enviarPrimero(sock, [jidCliente], () => {
+                if (fs.existsSync(IMAGEN_PRODUCTOS)) {
+                    return { image: fs.readFileSync(IMAGEN_PRODUCTOS), caption: msgCliente + '\n\n' + LEYENDA_IMAGEN };
+                }
+                return { text: msgCliente };
+            });
+
+            let adminOk = false;
+            if (jidVendedor) {
+                adminOk = await enviarPrimero(sock, [jidVendedor], () => ({ text: msgVendedor }));
+            }
+
+            if (!clienteOk) {
+                console.error(`No se pudo enviar WhatsApp al cliente de factura #${factura.nro_factura}`);
+                return;
+            }
 
             await marcarEnAmbas(pool, poolRemoto, 'whatsapp_mora', factura.id_factura, factura.nro_factura);
+            if (!adminOk) console.warn(`No se pudo notificar al administrador/vendedor de factura #${factura.nro_factura}`);
             console.log(`[Mora] ✅ Enviada factura #${factura.nro_factura}`);
         }
     } catch (e) { console.error(`❌ Error mora factura ${factura.id_factura}:`, e.message); }
