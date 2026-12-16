@@ -308,6 +308,56 @@ try {
                 $totalCambios += count($fixR);
                 auto_log('tab_facturas: ' . count($fixR) . ' comisiones por despacho corregidas en remoto.');
             }
+
+            // WhatsApp: si algún lado dice SI, se pone SI en ambos; si no,
+            // cualquier valor inválido (ER, etc.) se normaliza a NO.
+            $waL = array();
+            $waR = array();
+            foreach ($L as $id => $fila) {
+                if (!isset($R[$id])) continue;
+                $rr = $R[$id];
+                $cambiaL = false;
+                $cambiaR = false;
+                foreach (array('whatsapp_notificado', 'whatsapp_mora') as $col) {
+                    if (!array_key_exists($col, $fila) || !array_key_exists($col, $rr)) continue;
+                    $lv = strtoupper(trim((string)$fila[$col]));
+                    $rv = strtoupper(trim((string)$rr[$col]));
+                    $target = ($lv === 'SI' || $rv === 'SI') ? 'SI' : 'NO';
+                    if ($lv !== $target) {
+                        $fila[$col] = $target;
+                        $cambiaL = true;
+                    }
+                    if ($rv !== $target) {
+                        $R[$id][$col] = $target;
+                        $cambiaR = true;
+                    }
+                }
+                if ($cambiaL) {
+                    $L[$id] = $fila;
+                    $waL[$id] = $fila;
+                }
+                if ($cambiaR) {
+                    $waR[$id] = $R[$id];
+                }
+            }
+            if ($waL) {
+                $st = $local->prepare('UPDATE tab_facturas SET whatsapp_notificado=?, whatsapp_mora=? WHERE id_factura=?');
+                foreach ($waL as $id => $fila) {
+                    $st->execute(array($fila['whatsapp_notificado'], $fila['whatsapp_mora'], $id));
+                }
+                $resumen[] = 'tab_facturas: ' . count($waL) . ' estados WhatsApp normalizados en local';
+                $totalCambios += count($waL);
+                auto_log('tab_facturas: ' . count($waL) . ' estados WhatsApp normalizados en local.');
+            }
+            if ($waR) {
+                $st = $remoto->prepare('UPDATE tab_facturas SET whatsapp_notificado=?, whatsapp_mora=? WHERE id_factura=?');
+                foreach ($waR as $id => $fila) {
+                    $st->execute(array($fila['whatsapp_notificado'], $fila['whatsapp_mora'], $id));
+                }
+                $resumen[] = 'tab_facturas: ' . count($waR) . ' estados WhatsApp normalizados en remoto';
+                $totalCambios += count($waR);
+                auto_log('tab_facturas: ' . count($waR) . ' estados WhatsApp normalizados en remoto.');
+            }
         }
 
         $soloLocal = array();

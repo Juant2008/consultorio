@@ -91,6 +91,30 @@ function td_pull_whatsapp(PDO $local, PDO $remoto) {
             $st->execute($chunk);
             $n += $st->rowCount();
         }
+
+        // Valores inválidos (ER, etc.): si ningún lado tiene SI, se normaliza a NO.
+        $locInv = array();
+        foreach ($local->query("SELECT id_factura FROM tab_facturas WHERE UPPER(TRIM(COALESCE(`$col`,''))) NOT IN ('SI','NO','')") as $r) {
+            $locInv[(int)$r['id_factura']] = true;
+        }
+        $remInv = array();
+        foreach ($remoto->query("SELECT id_factura FROM tab_facturas WHERE UPPER(TRIM(COALESCE(`$col`,''))) NOT IN ('SI','NO','')") as $r) {
+            $remInv[(int)$r['id_factura']] = true;
+        }
+        $idsInv = array_unique(array_merge(array_keys($locInv), array_keys($remInv)));
+        foreach ($idsInv as $id) {
+            $stL = $local->query("SELECT `$col` AS v FROM tab_facturas WHERE id_factura = " . (int)$id);
+            $lv = $stL ? strtoupper(trim((string)$stL->fetchColumn())) : '';
+            $stR = $remoto->query("SELECT `$col` AS v FROM tab_facturas WHERE id_factura = " . (int)$id);
+            $rv = $stR ? strtoupper(trim((string)$stR->fetchColumn())) : '';
+            if ($lv === 'SI' || $rv === 'SI') continue;
+            $updL = $local->prepare("UPDATE tab_facturas SET `$col` = 'NO' WHERE id_factura = ? AND UPPER(TRIM(COALESCE(`$col`,''))) NOT IN ('SI','NO','')");
+            $updL->execute(array($id));
+            $n += $updL->rowCount();
+            $updR = $remoto->prepare("UPDATE tab_facturas SET `$col` = 'NO' WHERE id_factura = ? AND UPPER(TRIM(COALESCE(`$col`,''))) NOT IN ('SI','NO','')");
+            $updR->execute(array($id));
+            $n += $updR->rowCount();
+        }
     }
     return $n;
 }
