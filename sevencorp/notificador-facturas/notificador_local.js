@@ -175,6 +175,127 @@ async function enviarPrimero(sock, jids, payloadFn) {
     return false;
 }
 
+// ==========================================
+// COMANDOS ADMIN (SALDO DEEPSEEK)
+// ==========================================
+const ADMIN_IDS = (process.env.ADMIN_WHATSAPP || '584123715550,584142531553')
+    .split(',')
+    .map(normalizarTelAdmin)
+    .filter(Boolean);
+const DEEPSEEK_KEY_FILE = path.join(__dirname, 'deepseek_key.txt');
+const DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance';
+
+function normalizarTelAdmin(v) {
+    let d = String(v || '').replace(/\D/g, '');
+    if (!d) return '';
+    if (d.startsWith('580')) d = '58' + d.slice(3);
+    if (d.startsWith('0')) d = '58' + d.slice(1);
+    if (!d.startsWith('58') && d.length === 10) d = '58' + d;
+    return d;
+}
+
+function leerDeepseekKey() {
+    try {
+        if (fs.existsSync(DEEPSEEK_KEY_FILE)) {
+            const k = fs.readFileSync(DEEPSEEK_KEY_FILE, 'utf8').trim();
+            if (k) return k;
+        }
+    } catch (e) {}
+    return String(process.env.DEEPSEEK_API_KEY || '').trim();
+}
+
+async function consultarSaldoDeepSeek() {
+    const key = leerDeepseekKey();
+    if (!key) return { error: 'sin_key' };
+    try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        const resp = await fetch(DEEPSEEK_BALANCE_URL, {
+            headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+            signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        if (!resp.ok) return { error: `http_${resp.status}` };
+        const data = await resp.json();
+        const info = data && Array.isArray(data.balance_infos) ? data.balance_infos[0] : null;
+        if (!info) return { error: 'sin_datos' };
+        const total = parseFloat(info.total_balance) || 0;
+        return {
+            saldo: total,
+            currency: info.currency || 'USD',
+            disponible: data.is_available !== false && total > 0
+        };
+    } catch (e) {
+        return { error: e && e.name === 'AbortError' ? 'timeout' : String((e && e.message) || e) };
+    }
+}
+
+function extraerTextoMensaje(m) {
+    const msg = m && m.message;
+    if (!msg) return '';
+    return String(
+        msg.conversation ||
+        (msg.extendedTextMessage && msg.extendedTextMessage.text) ||
+        (msg.imageMessage && msg.imageMessage.caption) ||
+        (msg.videoMessage && msg.videoMessage.caption) ||
+        ''
+    ).trim();
+}
+
+function esNumeroAdmin(jid) {
+    const raw = String(jid || '');
+    const base = raw.split('@')[0].split(':')[0];
+    return ADMIN_IDS.includes(normalizarTelAdmin(base));
+}
+
+function idsPosiblesMensaje(m) {
+    const key = (m && m.key) || {};
+    return [key.remoteJid, key.participant, key.remoteJidAlt, key.senderPn, key.participantAlt].filter(Boolean);
+}
+
+function esAdminMensaje(m) {
+    return idsPosiblesMensaje(m).some(esNumeroAdmin);
+}
+
+async function responderComandoAdmin(sock, m, sockPropio) {
+    const key = (m && m.key) || {};
+    const remoteJid = key.remoteJid;
+    if (!remoteJid) return;
+
+    const texto = extraerTextoMensaje(m);
+    const cmd = texto.toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!cmd) return;
+
+    const comandosSaldo = new Set(['saldo', 'saldo ia', 'ia saldo', 'saldo deepseek', 'saldo deeepseek']);
+    if (!comandosSaldo.has(cmd)) return;
+
+    // Si el mensaje fue enviado por la propia cuenta, solo atender el chat consigo mismo.
+    const senderIds = idsPosiblesMensaje(m).map(j => String(j).split('@')[0].split(':')[0]);
+    const esAutoChat = key.fromMe && senderIds.some(id => normalizarTelAdmin(id) === normalizarTelAdmin(sockPropio));
+    if (key.fromMe && !esAutoChat) return;
+    if (!key.fromMe && !esAdminMensaje(m)) return;
+
+    console.log(`[Saldo] Comando "${cmd}" de ${remoteJid}`);
+    const r = await consultarSaldoDeepSeek();
+    let respuesta;
+    if (r.error) {
+        let detalle = 'No pude consultar el saldo.';
+        if (r.error === 'sin_key') detalle = 'Falta la API key de DeepSeek en el servidor.';
+        else if (r.error === 'timeout') detalle = 'La consulta a DeepSeek tardó demasiado.';
+        else if (String(r.error).startsWith('http_')) detalle = `DeepSeek respondió con error ${String(r.error).slice(5)}.`;
+        respuesta = `🤖 *IA DeepSeek*\n\n⚠️ ${detalle}`;
+    } else {
+        respuesta = `🤖 *Estado de la IA DeepSeek*\n\n💰 Saldo disponible: *$${r.saldo.toFixed(2)} ${r.currency}*\n${r.disponible ? '✅ La IA puede responder.' : '⚠️ Saldo agotado: el bot responde en modo clásico.'}`;
+    }
+
+    try {
+        await sock.sendMessage(remoteJid, { text: respuesta }, { quoted: m });
+        console.log(`[Saldo] Respuesta enviada a ${remoteJid}: $${r.saldo !== undefined ? r.saldo.toFixed(2) : 'N/D'}`);
+    } catch (e) {
+        console.error(`[Saldo] No se pudo enviar respuesta: ${e.message}`);
+    }
+}
+
 async function startNotificador() {
     console.log("\n⏳ [1/3] Iniciando sistema de notificaciones...");
     
@@ -192,6 +313,23 @@ async function startNotificador() {
         });
 
         sock.ev.on('creds.update', saveCreds);
+
+        // Comandos administrativos entrantes (ej. "saldo" para ver el saldo de DeepSeek)
+        sock.ev.on('messages.upsert', async (event) => {
+            try {
+                const tipo = event && event.type;
+                if (tipo && tipo !== 'notify') return;
+                const sockPropio = sock.user && sock.user.id
+                    ? sock.user.id.split(':')[0].split('@')[0]
+                    : '584127021516';
+                for (const m of ((event && event.messages) || [])) {
+                    if (!m || !m.message || !m.key) continue;
+                    await responderComandoAdmin(sock, m, sockPropio);
+                }
+            } catch (e) {
+                console.error('[Saldo] Error procesando mensaje entrante:', e.message);
+            }
+        });
 
         sock.ev.on('connection.update', async (update) => {
             const { connection, lastDisconnect, qr } = update;
@@ -412,4 +550,12 @@ async function enviarNotificacionMora(sock, pool, poolRemoto, factura) {
     } catch (e) { console.error(`❌ Error mora factura ${factura.id_factura}:`, e.message); }
 }
 
-startNotificador();
+if (require.main === module) {
+    startNotificador();
+}
+
+module.exports = {
+    responderComandoAdmin,
+    consultarSaldoDeepSeek,
+    esAdminMensaje
+};
