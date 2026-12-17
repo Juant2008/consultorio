@@ -24,6 +24,8 @@ const LIMITE_POR_CICLO = 10;       // Máximo 10 mensajes por ciclo para no satu
 const FECHA_INICIO_NOTIFICACION = process.env.NOTIFICAR_DESDE || '2026-12-16';
 const SOLO_FACTURA = Number(process.env.NOTIFICAR_SOLO_FACTURA || 0);
 const sleep = (ms) => new Promise(res => setTimeout(res, ms));
+const VPS_SEND_URL = process.env.VPS_SEND_URL || 'http://158.220.109.7:10000/api/send';
+const VPS_SEND_TOKEN = process.env.VPS_SEND_TOKEN || 'sc_send_9f3a7c2b1d4e8f0a';
 
 // ==========================================
 // BD REMOTA + COLA DE REINTENTOS
@@ -190,6 +192,7 @@ async function resolverJid(sock, phones) {
             console.log(`[Bloqueo] Notificación omitida para ${num} hasta ${bloqueo.hasta}.`);
             continue;
         }
+        if (!num || num.length < 11 || num.length > 15) continue;
         try {
             const res = await sock.onWhatsApp(num);
             const hit = Array.isArray(res) ? res.find(x => x && x.exists) : null;
@@ -341,89 +344,58 @@ async function responderComandoAdmin(sock, m, sockPropio) {
     }
 }
 
-async function startNotificador() {
-    console.log("\n⏳ [1/3] Iniciando sistema de notificaciones...");
-    
-    try {
-        const { state, saveCreds } = await useMultiFileAuthState('auth_info_local');
-        
-        const sock = makeWASocket({
-            auth: state,
-            logger: pino({ level: 'silent' }),
-            printQRInTerminal: false, 
-            browser: ["Notificador Local", "Chrome", "1.0.0"],
-            connectTimeoutMs: 60000, 
-            defaultQueryTimeoutMs: 0,
-            keepAliveIntervalMs: 10000,
-        });
-
-        sock.ev.on('creds.update', saveCreds);
-
-        // Comandos administrativos entrantes (ej. "saldo" para ver el saldo de DeepSeek)
-        sock.ev.on('messages.upsert', async (event) => {
+function crearSocketRelay() {
+    return {
+        user: { id: '584127021516@s.whatsapp.net', name: 'One4cars' },
+        async onWhatsApp(num) {
+            const n = cleanPhone(num);
+            if (!n || n.length < 11 || n.length > 15) return [];
+            return [{ exists: true, jid: n + '@s.whatsapp.net' }];
+        },
+        async sendMessage(jid, payload) {
+            const to = String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+            const bloqueo = telefonoBloqueado(to);
+            if (bloqueo) throw new Error('Numero bloqueado hasta ' + bloqueo.hasta);
+            const body = String((payload && (payload.text || payload.caption)) || '').trim();
+            if (!to || !body) throw new Error('Destino o mensaje vacio');
+            const data = { token: VPS_SEND_TOKEN, to, body };
+            if (payload && payload.image) {
+                const buf = Buffer.isBuffer(payload.image) ? payload.image : Buffer.from(payload.image);
+                data.image_base64 = buf.toString('base64');
+                data.mimetype = payload.mimetype || 'image/jpeg';
+            }
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 45000);
             try {
-                const tipo = event && event.type;
-                if (tipo && tipo !== 'notify') return;
-                const sockPropio = sock.user && sock.user.id
-                    ? sock.user.id.split(':')[0].split('@')[0]
-                    : '584127021516';
-                for (const m of ((event && event.messages) || [])) {
-                    if (!m || !m.message || !m.key) continue;
-                    await responderComandoAdmin(sock, m, sockPropio);
+                const resp = await fetch(VPS_SEND_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data),
+                    signal: ctrl.signal
+                });
+                const json = await resp.json().catch(() => ({}));
+                if (!resp.ok || !json || json.ok === false) {
+                    throw new Error((json && json.error) || ('HTTP ' + resp.status));
                 }
-            } catch (e) {
-                console.error('[Saldo] Error procesando mensaje entrante:', e.message);
+                return json;
+            } finally {
+                clearTimeout(timer);
             }
-        });
+        }
+    };
+}
 
-        sock.ev.on('connection.update', async (update) => {
-            const { connection, lastDisconnect, qr } = update;
-            
-            if (qr) {
-                console.log('\n--------------------------------------------------');
-                console.log('👉 ESCANEA EL SIGUIENTE CÓDIGO QR CON EL CELULAR DE LA EMPRESA:');
-                qrcode.generate(qr, { small: true });
-                console.log('--------------------------------------------------\n');
-            }
-
-            if (connection === 'close') {
-                const shouldReconnect = (lastDisconnect.error instanceof Error && lastDisconnect.error.message !== 'Logged Out');
-                console.log(`⚠️ Conexión cerrada. Motivo: ${lastDisconnect?.error?.message || 'Desconocido'}`);
-                
-                if (shouldReconnect) {
-                    console.log("🔄 Reiniciando conexión en 10 segundos...");
-                    setTimeout(() => startNotificador(), 10000);
-                } else {
-                    console.log("❌ Sesión cerrada permanentemente. Borra la carpeta 'auth_info_local' y escanea el QR de nuevo.");
-                }
-            } 
-            else if (connection === 'open') {
-                console.log('\n***************************************************');
-                console.log('🚀 ¡CONECTADO EXITOSAMENTE!');
-                console.log('Sincronizando sesión... Espere 15 segundos.');
-                console.log('***************************************************\n');
-                
-                await sleep(15000);
-                
-                console.log("✅ Sesión estable. Iniciando monitoreo de facturas...");
-                // Ejecutar inmediatamente la primera vez
-                procesarFacturas(sock);
-                // Configurar el intervalo para las siguientes veces
-                setInterval(() => procesarFacturas(sock), INTERVALO_REVISION);
-            }
-        });
-
-        const survivalLog = setInterval(() => {
-            if (!sock.user) {
-                console.log("🕒 Sincronizando con WhatsApp... (Sigo vivo, no cierres la consola)");
-            } else {
-                clearInterval(survivalLog);
-                console.log("✅ Socket listo y sincronizado.");
-            }
-        }, 15000);
-
+async function startNotificador() {
+    console.log("\n[1/3] Iniciando notificador local (envio via bot master)...");
+    try {
+        const sock = crearSocketRelay();
+        await sleep(3000);
+        console.log("[2/3] Conexion unica: se envia por la sesion del bot master.");
+        console.log("[3/3] Notificador listo. Iniciando monitoreo de facturas...");
+        await procesarFacturas(sock);
+        setInterval(() => procesarFacturas(sock), INTERVALO_REVISION);
     } catch (error) {
-        console.error("❌ Error crítico en el arranque:", error);
+        console.error("Error critico en el arranque:", error);
     }
 }
 
