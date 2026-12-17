@@ -5,6 +5,7 @@
 // se guarda 5 minutos en archivo para no repetir la comparación en cada carga.
 
 header('Content-Type: application/json; charset=utf-8');
+require_once __DIR__ . '/auto_reparacion_kick.php';
 
 $td_cache = __DIR__ . '/cache_tablas_diff.json';
 $td_ttl   = 300; // 5 minutos
@@ -136,6 +137,9 @@ if (is_file($td_cache) && (time() - (int)filemtime($td_cache) < $td_ttl)) {
     $td_raw = @file_get_contents($td_cache);
     $td_dato = json_decode((string)$td_raw, true);
     if (is_array($td_dato) && isset($td_dato['estado'])) {
+        if (isset($td_dato['total']) && (int)$td_dato['total'] > 0) {
+            @auto_reparacion_kick(dirname(__DIR__));
+        }
         echo json_encode($td_dato);
         exit;
     }
@@ -341,4 +345,7 @@ try {
 }
 
 @file_put_contents($td_cache, json_encode($resp), LOCK_EX);
+if (isset($resp['total']) && (int)$resp['total'] > 0) {
+    @auto_reparacion_kick(dirname(__DIR__));
+}
 echo json_encode($resp);

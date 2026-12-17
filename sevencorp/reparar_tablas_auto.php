@@ -32,9 +32,9 @@ $logFile  = $root . '/modules/auto_reparacion.log';
 $lockFile = $root . '/modules/auto_reparacion.lock';
 $pidFile  = $root . '/modules/auto_reparacion.pid';
 
-// Watchdog: si un proceso anterior quedó colgado más de 4 minutos, se mata
+// Watchdog: si un proceso anterior quedó colgado más de 90 segundos, se mata
 // y se libera el lock para que la siguiente pasada pueda trabajar.
-if (is_file($pidFile) && (time() - (int)@filemtime($pidFile) > 240)) {
+if (is_file($pidFile) && (time() - (int)@filemtime($pidFile) > 90)) {
     $oldPid = (int)trim((string)@file_get_contents($pidFile));
     if ($oldPid > 0) @exec('taskkill /F /PID ' . $oldPid . ' 2>&1');
     @unlink($lockFile);
