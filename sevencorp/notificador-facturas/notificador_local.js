@@ -147,9 +147,49 @@ function formatPhone(phone) {
     return clean ? `${clean}@s.whatsapp.net` : null;
 }
 
+// ==========================================
+// BLOQUEO TEMPORAL DE NOTIFICACIONES
+// Rango inclusivo en fecha de Venezuela (America/Caracas).
+// ==========================================
+const BLOQUEOS_NOTIFICACIONES = [
+    { numero: '584142531553', desde: '2026-12-17', hasta: '2027-01-11', motivo: 'Bloqueo temporal solicitado' }
+];
+
+function fechaCaracasHoy() {
+    try {
+        const s = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit'
+        }).format(new Date());
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    } catch (e) {}
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function telefonoBloqueado(phone, fecha = fechaCaracasHoy()) {
+    const num = cleanPhone(phone);
+    if (!num) return null;
+    for (const b of BLOQUEOS_NOTIFICACIONES) {
+        if (num === cleanPhone(b.numero) && fecha >= b.desde && fecha <= b.hasta) return b;
+    }
+    return null;
+}
+
+function jidBloqueado(jid, fecha = fechaCaracasHoy()) {
+    if (!jid) return null;
+    const base = String(jid).split('@')[0].split(':')[0];
+    return telefonoBloqueado(base, fecha);
+}
+
 async function resolverJid(sock, phones) {
     const nums = [...new Set((phones || []).map(cleanPhone).filter(Boolean))];
+    const fecha = fechaCaracasHoy();
     for (const num of nums) {
+        const bloqueo = telefonoBloqueado(num, fecha);
+        if (bloqueo) {
+            console.log(`[Bloqueo] Notificación omitida para ${num} hasta ${bloqueo.hasta}.`);
+            continue;
+        }
         try {
             const res = await sock.onWhatsApp(num);
             const hit = Array.isArray(res) ? res.find(x => x && x.exists) : null;
@@ -165,6 +205,11 @@ async function resolverJid(sock, phones) {
 async function enviarPrimero(sock, jids, payloadFn) {
     for (const jid of jids) {
         if (!jid) continue;
+        const bloqueo = jidBloqueado(jid);
+        if (bloqueo) {
+            console.log(`[Bloqueo] Envío omitido a ${jid} hasta ${bloqueo.hasta}.`);
+            continue;
+        }
         try {
             await sock.sendMessage(jid, payloadFn());
             return true;
@@ -557,5 +602,9 @@ if (require.main === module) {
 module.exports = {
     responderComandoAdmin,
     consultarSaldoDeepSeek,
-    esAdminMensaje
+    esAdminMensaje,
+    fechaCaracasHoy,
+    telefonoBloqueado,
+    jidBloqueado,
+    resolverJid
 };
